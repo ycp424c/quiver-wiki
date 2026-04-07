@@ -1,0 +1,49 @@
+{
+  "issues": [
+    {
+      "type": "orphan",
+      "description": "页面 topics/old-plan.md 未被 index.md 引用",
+      "pages": [
+        "topics/old-plan.md"
+      ],
+      "confidence": 1,
+      "detectionMethod": "rule-based"
+    },
+    {
+      "type": "missing-link",
+      "description": "页面 topics/fitness.md 引用了不存在的 Wiki 页面 [[running]]",
+      "pages": [
+        "topics/fitness.md"
+      ],
+      "confidence": 1,
+      "detectionMethod": "rule-based"
+    },
+    {
+      "type": "stale",
+      "description": "页面 topics/fitness-2023.md 的内容年份停留在 2023，而 topics/fitness-2024.md 已提供 2024 的同主题更新，可能已被 supersede",
+      "pages": [
+        "topics/fitness-2023.md",
+        "topics/fitness-2024.md"
+      ],
+      "suggestedFix": "检查 topics/fitness-2023.md 是否应标记为历史页面，并链接到 topics/fitness-2024.md",
+      "confidence": 0.92,
+      "suggestedFollowup": "核对 健身 2023 与 健身 2024 是否应合并或在旧页中标明已被更新",
+      "detectionMethod": "rule-based"
+    },
+    {
+      "type": "stale",
+      "description": "页面 topics/old-plan.md 的内容年份停留在 2023，而 topics/fitness-2024.md 已提供 2024 的同主题更新，可能已被 supersede",
+      "pages": [
+        "topics/old-plan.md",
+        "topics/fitness-2024.md"
+      ],
+      "suggestedFix": "检查 topics/old-plan.md 是否应标记为历史页面，并链接到 topics/fitness-2024.md",
+      "confidence": 0.92,
+      "suggestedFollowup": "核对 旧计划 与 健身 2024 是否应合并或在旧页中标明已被更新",
+      "detectionMethod": "rule-based"
+    }
+  ],
+  "scannedPages": 4,
+  "timestamp": "2026-04-07T06:27:28.212Z",
+  "savedReportPath": "reports/lint/2026-04-07T06-27-28.212Z.json"
+}

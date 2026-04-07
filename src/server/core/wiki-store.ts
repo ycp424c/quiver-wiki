@@ -47,6 +47,20 @@ export class WikiStore {
     await fs.writeFile(fullPath, content)
   }
 
+  async writeArtifact(relativePath: string, content: string): Promise<void> {
+    const fullPath = path.join(this.wikiDir, relativePath)
+    await fs.mkdir(path.dirname(fullPath), { recursive: true })
+    await fs.writeFile(fullPath, content)
+  }
+
+  async readArtifact(relativePath: string): Promise<string | null> {
+    try {
+      return await fs.readFile(path.join(this.wikiDir, relativePath), 'utf8')
+    } catch {
+      return null
+    }
+  }
+
   async listPages(): Promise<string[]> {
     const pages = await this.collectMarkdownFiles(this.wikiDir)
     return pages

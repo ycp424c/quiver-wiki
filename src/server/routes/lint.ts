@@ -26,7 +26,14 @@ export function createLintRoutes(
     return context.json({ status: 'queued' })
   })
 
-  app.get('/report', (context) => {
+  app.get('/report', async (context) => {
+    if (!lastReport) {
+      const persistedReport = await store.readArtifact('reports/lint/latest.json')
+      if (persistedReport) {
+        lastReport = JSON.parse(persistedReport) as LintReport
+      }
+    }
+
     return context.json({ report: lastReport })
   })
 

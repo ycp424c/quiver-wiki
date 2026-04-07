@@ -72,6 +72,25 @@ describe('LintPipeline', () => {
     expect(report.issues.some((issue) => issue.type === 'orphan')).toBe(true)
     expect(report.issues.some((issue) => issue.type === 'missing-link')).toBe(true)
     expect(report.issues.some((issue) => issue.type === 'contradiction')).toBe(true)
+    expect(report.savedReportPath).toMatch(/^reports\/lint\/.+\.json$/)
+
+    const persistedReport = JSON.parse(
+      await fs.readFile(path.join(WIKI_DIR, report.savedReportPath), 'utf8'),
+    ) as typeof report
+    expect(persistedReport).toMatchObject({
+      savedReportPath: report.savedReportPath,
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          type: 'contradiction',
+          suggestedFix: '将旧计划标记为已过时，并链接到新总结',
+        }),
+      ]),
+    })
+
+    const latestReport = JSON.parse(
+      await fs.readFile(path.join(WIKI_DIR, 'reports/lint/latest.json'), 'utf8'),
+    ) as typeof report
+    expect(latestReport.savedReportPath).toBe(report.savedReportPath)
   })
 
   it('detects obviously superseded year-specific pages with rule-based lint', async () => {

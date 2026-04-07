@@ -14,6 +14,7 @@ interface Report {
   issues: LintIssue[]
   scannedPages: number
   timestamp: string
+  savedReportPath?: string
 }
 
 const TYPE_LABELS: Record<LintIssue['type'], string> = {
@@ -94,10 +95,13 @@ export default function LintReport() {
             </button>
           </div>
           {report ? (
-            <p className="mt-4 text-sm text-slate-500">
-              扫描了 {report.scannedPages} 个页面，发现 {report.issues.length} 个问题，时间{' '}
-              {new Date(report.timestamp).toLocaleString()}。
-            </p>
+            <div className="mt-4 space-y-1 text-sm text-slate-500">
+              <p>
+                扫描了 {report.scannedPages} 个页面，发现 {report.issues.length} 个问题，时间{' '}
+                {new Date(report.timestamp).toLocaleString()}。
+              </p>
+              {report.savedReportPath ? <p>报告文件：{report.savedReportPath}</p> : null}
+            </div>
           ) : null}
         </header>
 

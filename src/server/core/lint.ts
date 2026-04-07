@@ -16,6 +16,7 @@ export interface LintReport {
   issues: LintIssue[]
   scannedPages: number
   timestamp: string
+  savedReportPath?: string
 }
 
 function parseJsonArray<T>(rawResponse: string): T[] {
@@ -113,6 +114,12 @@ export class LintPipeline {
       timestamp: new Date().toISOString(),
     }
 
+    const archivePath = `reports/lint/${toSafeTimestamp(report.timestamp)}.json`
+    report.savedReportPath = archivePath
+    const serializedReport = JSON.stringify(report, null, 2)
+    await this.store.writeArtifact(archivePath, serializedReport)
+    await this.store.writeArtifact('reports/lint/latest.json', serializedReport)
+
     await this.store.appendStructuredLog('lint', 'Wiki health check', [
       `pages: ${report.scannedPages}`,
       `issues: ${report.issues.length}`,
@@ -163,4 +170,8 @@ function parseJsonResponse<T>(rawResponse: string): T {
     json = json.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '')
   }
   return JSON.parse(json) as T
+}
+
+function toSafeTimestamp(timestamp: string): string {
+  return timestamp.replace(/:/g, '-')
 }
