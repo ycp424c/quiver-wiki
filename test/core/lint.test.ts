@@ -73,4 +73,37 @@ describe('LintPipeline', () => {
     expect(report.issues.some((issue) => issue.type === 'missing-link')).toBe(true)
     expect(report.issues.some((issue) => issue.type === 'contradiction')).toBe(true)
   })
+
+  it('detects obviously superseded year-specific pages with rule-based lint', async () => {
+    await fs.writeFile(
+      path.join(WIKI_DIR, 'topics/fitness-2023.md'),
+      '# 健身 2023\n\n2023 年每周只跑一次。\n',
+    )
+    await fs.writeFile(
+      path.join(WIKI_DIR, 'topics/fitness-2024.md'),
+      '# 健身 2024\n\n2024 年每周跑步三次，并增加力量训练。\n',
+    )
+    await fs.writeFile(
+      path.join(WIKI_DIR, 'index.md'),
+      '# Wiki Index\n\n## Topics\n- [健身](topics/fitness.md) — 运动与训练\n- [健身 2023](topics/fitness-2023.md) — 旧年度记录\n- [健身 2024](topics/fitness-2024.md) — 新年度记录\n',
+    )
+    await fs.writeFile(
+      path.join(WIKI_DIR, 'log.md'),
+      '# Wiki Log\n\n## [2026-04-07T12:00:00.000Z] ingest | 健身记录 2024\n- pages: topics/fitness-2024.md\n',
+    )
+
+    const store = new WikiStore(WIKI_DIR)
+    const llm = new QueueLLM([JSON.stringify({ reviewTargets: [] })])
+
+    const pipeline = new LintPipeline(store, llm, 'schema')
+    const report = await pipeline.run()
+
+    expect(report.issues).toContainEqual(
+      expect.objectContaining({
+        type: 'stale',
+        pages: ['topics/fitness-2023.md', 'topics/fitness-2024.md'],
+        detectionMethod: 'rule-based',
+      }),
+    )
+  })
 })
