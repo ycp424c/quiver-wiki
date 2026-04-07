@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { LLMProvider, Message } from '../llm/types'
+import type { LLMProvider, LLMStreamChunk, Message } from '../llm/types'
 import type { QuiverNote } from '../sources/quiver'
 import { SourcesState } from '../sources-state'
 import { WikiSearch } from './search'
@@ -701,13 +701,34 @@ export class IngestPipeline {
       }, this.llmTimeouts.idleTokenMs)
     }
 
+    const normalizeStreamChunk = (
+      chunk: string | LLMStreamChunk,
+    ): { content: string; hasActivity: boolean } => {
+      if (typeof chunk === 'string') {
+        const content = chunk
+        return {
+          content,
+          hasActivity: content.length > 0,
+        }
+      }
+
+      const content = typeof chunk.content === 'string' ? chunk.content : ''
+      const reasoning = typeof chunk.reasoning === 'string' ? chunk.reasoning : ''
+      return {
+        content,
+        hasActivity: content.length > 0 || reasoning.length > 0,
+      }
+    }
+
     hardTimeoutId = setTimeout(() => {
       abortWith(createLlmTimeoutError(`${options.stageLabel} hard`, hardTimeoutMs))
     }, hardTimeoutMs)
 
     try {
       let raw = ''
+      let usedStream = false
       if (typeof this.llm.streamChat === 'function') {
+        usedStream = true
         firstTokenTimeoutId = setTimeout(() => {
           abortWith(createLlmTimeoutError(`${options.stageLabel} first-token`, this.llmTimeouts.firstTokenMs))
         }, this.llmTimeouts.firstTokenMs)
@@ -719,15 +740,18 @@ export class IngestPipeline {
             maxTokens: options.maxTokens,
           })
           for await (const chunk of stream) {
-            if (!hasToken) {
+            const normalized = normalizeStreamChunk(chunk)
+            if (normalized.hasActivity && !hasToken) {
               hasToken = true
               if (firstTokenTimeoutId) {
                 clearTimeout(firstTokenTimeoutId)
                 firstTokenTimeoutId = null
               }
             }
-            resetIdleTimer()
-            raw += chunk
+            if (normalized.hasActivity) {
+              resetIdleTimer()
+            }
+            raw += normalized.content
           }
         } catch (error) {
           if (requestAbortController.signal.aborted) {
@@ -736,6 +760,29 @@ export class IngestPipeline {
           throw error
         }
       } else {
+        try {
+          raw = await this.llm.chat(options.messages, {
+            signal: requestAbortController.signal,
+            maxTokens: options.maxTokens,
+          })
+        } catch (error) {
+          if (requestAbortController.signal.aborted) {
+            throw resolveAbortError()
+          }
+          throw error
+        }
+      }
+
+      if (firstTokenTimeoutId) {
+        clearTimeout(firstTokenTimeoutId)
+        firstTokenTimeoutId = null
+      }
+      if (idleTimeoutId) {
+        clearTimeout(idleTimeoutId)
+        idleTimeoutId = null
+      }
+
+      if (usedStream && raw.trim().length === 0) {
         try {
           raw = await this.llm.chat(options.messages, {
             signal: requestAbortController.signal,

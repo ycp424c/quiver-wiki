@@ -9,9 +9,14 @@ export interface LLMOptions {
   signal?: AbortSignal
 }
 
+export interface LLMStreamChunk {
+  content?: string
+  reasoning?: string
+}
+
 export interface LLMProvider {
   chat(messages: Message[], options?: LLMOptions): Promise<string>
-  streamChat?(messages: Message[], options?: LLMOptions): AsyncIterable<string>
+  streamChat?(messages: Message[], options?: LLMOptions): AsyncIterable<string | LLMStreamChunk>
 }
 
 export interface LLMConfig {

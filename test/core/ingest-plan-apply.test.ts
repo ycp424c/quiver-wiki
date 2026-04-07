@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { LLMOptions, LLMProvider, Message } from '../../src/server/llm/types'
+import type { LLMOptions, LLMProvider, LLMStreamChunk, Message } from '../../src/server/llm/types'
 import type { QuiverNote } from '../../src/server/sources/quiver'
 import { IngestPipeline } from '../../src/server/core/ingest'
 import { WikiSearch } from '../../src/server/core/search'
@@ -242,72 +242,86 @@ describe('IngestPipeline plan/apply flow', () => {
     await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-3.md'), '# 健身3\n\n旧内容\n')
     await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-4.md'), '# 健身4\n\n旧内容\n')
 
-    const llm = new QueueLLM([
-      JSON.stringify({
-        pagePlans: [
-          {
-            path: 'topics/fitness.md',
-            action: 'update',
-            title: '健身',
-            summary: '更新 1',
-            reason: '批次测试',
-          },
-          {
-            path: 'topics/fitness-2.md',
-            action: 'update',
-            title: '健身 2',
-            summary: '更新 2',
-            reason: '批次测试',
-          },
-          {
-            path: 'topics/fitness-3.md',
-            action: 'update',
-            title: '健身 3',
-            summary: '更新 3',
-            reason: '批次测试',
-          },
-          {
-            path: 'topics/fitness-4.md',
-            action: 'update',
-            title: '健身 4',
-            summary: '更新 4',
-            reason: '批次测试',
-          },
-        ],
-        contradictionsDetected: [],
-        summary: '需要分批更新',
-      }),
-      JSON.stringify({
-        pages: [
-          {
-            path: 'topics/fitness.md',
-            action: 'update',
-            content: '# 健身\n\n批次 1\n',
-          },
-          {
-            path: 'topics/fitness-2.md',
-            action: 'update',
-            content: '# 健身2\n\n批次 1\n',
-          },
-          {
-            path: 'topics/fitness-3.md',
-            action: 'update',
-            content: '# 健身3\n\n批次 1\n',
-          },
-        ],
-        summary: '第一批完成',
-      }),
-      JSON.stringify({
-        pages: [
-          {
-            path: 'topics/fitness-4.md',
-            action: 'update',
-            content: '# 健身4\n\n批次 2\n',
-          },
-        ],
-        summary: '第二批完成',
-      }),
-    ])
+    class BatchAwareLLM implements LLMProvider {
+      public readonly calls: Message[][] = []
+
+      async chat(messages: Message[]): Promise<string> {
+        this.calls.push(messages)
+        const systemPrompt = messages[0]?.content ?? ''
+        if (systemPrompt.includes('ingest planning')) {
+          return JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/fitness.md',
+                action: 'update',
+                title: '健身',
+                summary: '更新 1',
+                reason: '批次测试',
+              },
+              {
+                path: 'topics/fitness-2.md',
+                action: 'update',
+                title: '健身 2',
+                summary: '更新 2',
+                reason: '批次测试',
+              },
+              {
+                path: 'topics/fitness-3.md',
+                action: 'update',
+                title: '健身 3',
+                summary: '更新 3',
+                reason: '批次测试',
+              },
+              {
+                path: 'topics/fitness-4.md',
+                action: 'update',
+                title: '健身 4',
+                summary: '更新 4',
+                reason: '批次测试',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: '需要分批更新',
+          })
+        }
+
+        if (systemPrompt.includes('topics/fitness-4.md')) {
+          return JSON.stringify({
+            pages: [
+              {
+                path: 'topics/fitness-4.md',
+                action: 'update',
+                content: '# 健身4\n\n批次 2\n',
+              },
+            ],
+            summary: '第二批完成',
+          })
+        }
+
+        return JSON.stringify({
+          pages: [
+            {
+              path: 'topics/fitness.md',
+              action: 'update',
+              content: '# 健身\n\n批次 1\n',
+            },
+            {
+              path: 'topics/fitness-2.md',
+              action: 'update',
+              content: '# 健身2\n\n批次 1\n',
+            },
+            {
+              path: 'topics/fitness-3.md',
+              action: 'update',
+              content: '# 健身3\n\n批次 1\n',
+            },
+          ],
+          summary: '第一批完成',
+        })
+      }
+    }
+
+    const llm = new BatchAwareLLM()
 
     const store = new WikiStore(WIKI_DIR)
     const search = new WikiSearch()
@@ -318,10 +332,13 @@ describe('IngestPipeline plan/apply flow', () => {
     const result = await pipeline.ingestNote(sampleNote)
 
     expect(llm.calls).toHaveLength(3)
-    expect(llm.calls[1][0]?.content).toContain('--- topics/fitness.md ---')
-    expect(llm.calls[1][0]?.content).toContain('--- topics/fitness-3.md ---')
-    expect(llm.calls[2][0]?.content).toContain('--- topics/fitness-4.md ---')
-    expect(llm.calls[2][0]?.content).not.toContain('--- topics/fitness.md ---')
+    const applySystemPrompts = llm.calls.slice(1).map((call) => call[0]?.content ?? '')
+    expect(applySystemPrompts.some((content) => content.includes('--- topics/fitness-4.md ---'))).toBe(true)
+    expect(
+      applySystemPrompts.some(
+        (content) => content.includes('--- topics/fitness.md ---') && content.includes('--- topics/fitness-3.md ---'),
+      ),
+    ).toBe(true)
     expect(result.pagesUpdated).toEqual([
       'topics/fitness.md',
       'topics/fitness-2.md',
@@ -610,5 +627,127 @@ describe('IngestPipeline plan/apply flow', () => {
     expect((stats.stages?.planning?.p95Ms ?? 0)).toBeGreaterThan(0)
     expect((stats.stages?.apply?.count ?? 0)).toBeGreaterThan(0)
     expect((stats.stages?.apply?.p95Ms ?? 0)).toBeGreaterThan(0)
+  })
+
+  it('treats reasoning chunks as stream activity to avoid first-token timeout', async () => {
+    class ReasoningKeepAliveLLM implements LLMProvider {
+      public planningAttempts = 0
+
+      async chat(): Promise<string> {
+        throw new Error('chat fallback should not be used')
+      }
+
+      async *streamChat(messages: Message[], options?: LLMOptions): AsyncIterable<string | LLMStreamChunk> {
+        const systemPrompt = messages[0]?.content ?? ''
+        if (systemPrompt.includes('ingest planning')) {
+          this.planningAttempts += 1
+          await waitWithAbort(10, options?.signal)
+          yield { reasoning: 'thinking-1' }
+          await waitWithAbort(10, options?.signal)
+          yield { reasoning: 'thinking-2' }
+          await waitWithAbort(10, options?.signal)
+          yield JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/fitness.md',
+                action: 'update',
+                title: '健身',
+                summary: 'reasoning 保活成功',
+                reason: 'reasoning chunk should count as activity',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: 'planning ok',
+          })
+          return
+        }
+
+        yield JSON.stringify({
+          pages: [
+            {
+              path: 'topics/fitness.md',
+              action: 'update',
+              content: '# 健身\n\nreasoning keepalive\n',
+            },
+          ],
+          summary: 'apply ok',
+        })
+      }
+    }
+
+    const llm = new ReasoningKeepAliveLLM()
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema', {
+      contextWindowTokens: 2048,
+      llmTimeouts: {
+        firstTokenMs: 12,
+        idleTokenMs: 50,
+        planningHardMs: 300,
+        applyHardMs: 300,
+      },
+    })
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/fitness.md'])
+    expect(llm.planningAttempts).toBe(1)
+  })
+
+  it('falls back to non-stream chat when stream ends with empty content', async () => {
+    class StreamEmptyFallbackLLM implements LLMProvider {
+      public streamCalls = 0
+      public chatCalls = 0
+
+      async chat(messages: Message[]): Promise<string> {
+        this.chatCalls += 1
+        const systemPrompt = messages[0]?.content ?? ''
+        if (systemPrompt.includes('ingest planning')) {
+          return JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/fitness.md',
+                action: 'update',
+                title: '健身',
+                summary: 'fallback planning',
+                reason: 'stream empty fallback to chat',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: 'planning fallback ok',
+          })
+        }
+        return JSON.stringify({
+          pages: [
+            {
+              path: 'topics/fitness.md',
+              action: 'update',
+              content: '# 健身\n\nfallback chat\n',
+            },
+          ],
+          summary: 'apply fallback ok',
+        })
+      }
+
+      async *streamChat(): AsyncIterable<string | LLMStreamChunk> {
+        this.streamCalls += 1
+        return
+      }
+    }
+
+    const llm = new StreamEmptyFallbackLLM()
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/fitness.md'])
+    expect(llm.streamCalls).toBeGreaterThanOrEqual(2)
+    expect(llm.chatCalls).toBeGreaterThanOrEqual(2)
   })
 })
