@@ -46,4 +46,52 @@ describe('TaskQueue', () => {
     await queue.waitForAll()
     expect(events).toEqual(['step 1', 'step 2'])
   })
+
+  it('cancels a running task', async () => {
+    const events: string[] = []
+    const queue = new TaskQueue()
+    queue.onEvent((message) => events.push(message))
+
+    queue.enqueue('long-task', async (_emit, control) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 100)
+        control.signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            reject(new Error('aborted'))
+          },
+          { once: true },
+        )
+      })
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const result = queue.cancel('long-task')
+    expect(result.cancelledRunning).toBe(true)
+    expect(result.removedPending).toBe(0)
+
+    await queue.waitForAll()
+    expect(events.some((message) => message.includes('Task long-task cancelled'))).toBe(true)
+  })
+
+  it('removes pending tasks on cancel', async () => {
+    const queue = new TaskQueue()
+    let executed = 0
+
+    queue.enqueue('hold', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    queue.enqueue('lint', async () => {
+      executed += 1
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const result = queue.cancel('lint')
+    expect(result.cancelledRunning).toBe(false)
+    expect(result.removedPending).toBe(1)
+
+    await queue.waitForAll()
+    expect(executed).toBe(0)
+  })
 })

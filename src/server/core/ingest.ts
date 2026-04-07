@@ -43,6 +43,18 @@ type IngestProgressEmitter = (message: string) => void
 
 const NOOP_PROGRESS_EMITTER: IngestProgressEmitter = () => {}
 
+function createAbortError(stage: string): Error {
+  const error = new Error(`[${stage}] 任务已中断`)
+  error.name = 'TaskCancelledError'
+  return error
+}
+
+function throwIfAborted(signal: AbortSignal | undefined, stage: string): void {
+  if (signal?.aborted) {
+    throw createAbortError(stage)
+  }
+}
+
 function formatDuration(durationMs: number): string {
   if (durationMs < 1000) {
     return `${durationMs}ms`
@@ -61,18 +73,34 @@ async function withHeartbeat<T>(options: {
   heartbeatMessage: string
   task: () => Promise<T>
   intervalMs?: number
+  signal?: AbortSignal
 }): Promise<T> {
   const startedAt = Date.now()
   const intervalMs = options.intervalMs ?? 10_000
+  throwIfAborted(options.signal, options.stage)
   const timer = setInterval(() => {
     options.emit(
       `[ingest/${options.stage}] ${options.heartbeatMessage}（已耗时 ${formatDuration(Date.now() - startedAt)}）`,
     )
   }, intervalMs)
+  let abortListener: (() => void) | null = null
 
   try {
-    return await options.task()
+    const taskPromise = options.task()
+    if (!options.signal) {
+      return await taskPromise
+    }
+
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      abortListener = () => reject(createAbortError(options.stage))
+      options.signal?.addEventListener('abort', abortListener, { once: true })
+    })
+
+    return await Promise.race([taskPromise, abortPromise])
   } finally {
+    if (options.signal && abortListener) {
+      options.signal.removeEventListener('abort', abortListener)
+    }
     clearInterval(timer)
   }
 }
@@ -99,10 +127,16 @@ export class IngestPipeline {
     private readonly schema: string,
   ) {}
 
-  async ingestNote(note: QuiverNote, emitProgress: IngestProgressEmitter = NOOP_PROGRESS_EMITTER): Promise<IngestResult> {
+  async ingestNote(
+    note: QuiverNote,
+    emitProgress: IngestProgressEmitter = NOOP_PROGRESS_EMITTER,
+    options?: { signal?: AbortSignal },
+  ): Promise<IngestResult> {
+    const signal = options?.signal
     const ingestStartedAt = Date.now()
     const emit = (stage: string, message: string) => emitProgress(`[ingest/${stage}] ${message}`)
 
+    throwIfAborted(signal, 'start')
     emit('start', `开始处理笔记 title="${note.title}" uuid=${note.uuid}`)
 
     const contextStartedAt = Date.now()
@@ -169,8 +203,10 @@ export class IngestPipeline {
       stage: 'llm-plan',
       emit: emitProgress,
       heartbeatMessage: `LLM planning 仍在进行`,
-      task: () => this.llm.chat(planningMessages),
+      task: () => this.llm.chat(planningMessages, { signal }),
+      signal,
     })
+    throwIfAborted(signal, 'llm-plan')
     emit('llm-plan', `收到 planning 响应 rawChars=${planningRaw.length}，开始解析 JSON...`)
     const plan = parseJsonResponse<IngestPlanResponse>(planningRaw, 'llm-plan')
     const plannedUpdates = plan.pagePlans.filter((page) => page.action === 'create' || page.action === 'update')
@@ -215,8 +251,10 @@ export class IngestPipeline {
         stage: 'llm-apply',
         emit: emitProgress,
         heartbeatMessage: `LLM apply 仍在进行`,
-        task: () => this.llm.chat(applyMessages),
+        task: () => this.llm.chat(applyMessages, { signal }),
+        signal,
       })
+      throwIfAborted(signal, 'llm-apply')
       emit('llm-apply', `收到 apply 响应 rawChars=${applyRaw.length}，开始解析 JSON...`)
       applyResponse = parseJsonResponse<IngestApplyResponse>(applyRaw, 'llm-apply')
       emit(
@@ -234,6 +272,7 @@ export class IngestPipeline {
     const writeStartedAt = Date.now()
     emit('write', `开始写入阶段，候选页面 ${applyResponse.pages.length} 个`)
     for (const [index, page] of applyResponse.pages.entries()) {
+      throwIfAborted(signal, 'write')
       const currentContent = await this.store.readPage(page.path)
       if (currentContent === page.content) {
         emit('write', `[${index + 1}/${applyResponse.pages.length}] ${page.path} 内容无变化，跳过`)
@@ -255,10 +294,12 @@ export class IngestPipeline {
     )
 
     if (plan.indexSections && plan.indexSections.length > 0) {
+      throwIfAborted(signal, 'index')
       emit('index', `根据 planning 输出重写 index，sections=${plan.indexSections.length}`)
       await this.store.rewriteIndex(plan.indexSections)
       emit('index', 'index 重写完成')
     } else if (pagesAffected.length > 0) {
+      throwIfAborted(signal, 'index')
       emit('index', '未提供 indexSections，按现有页面自动同步 index...')
       await this.store.syncIndexFromPages()
       emit('index', 'index 自动同步完成')
@@ -267,6 +308,7 @@ export class IngestPipeline {
     }
 
     emit('log', '写入结构化 ingest 日志到 log.md...')
+    throwIfAborted(signal, 'log')
     await this.store.appendStructuredLog('ingest', note.title, [
       `source: ${note.uuid}`,
       `pages: ${pagesAffected.join(', ') || 'none'}`,
@@ -281,6 +323,7 @@ export class IngestPipeline {
     emit('state', 'sources-state 内存标记已更新')
 
     const rebuildStartedAt = Date.now()
+    throwIfAborted(signal, 'search')
     emit('search', '开始重建搜索索引...')
     const allPages = await this.store.readAllPages()
     this.search.rebuild(allPages)

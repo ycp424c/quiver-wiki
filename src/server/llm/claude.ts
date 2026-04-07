@@ -20,12 +20,17 @@ export class ClaudeProvider implements LLMProvider {
         content: message.content,
       }))
 
-    const response = await this.client.messages.create({
-      model: this.model,
-      max_tokens: options?.maxTokens ?? 4096,
-      system,
-      messages: conversation,
-    })
+    const response = await this.client.messages.create(
+      {
+        model: this.model,
+        max_tokens: options?.maxTokens ?? 4096,
+        system,
+        messages: conversation,
+      },
+      {
+        signal: options?.signal,
+      },
+    )
 
     const firstBlock = response.content[0]
     return firstBlock?.type === 'text' ? firstBlock.text : ''

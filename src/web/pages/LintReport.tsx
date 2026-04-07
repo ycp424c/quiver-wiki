@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import LogStream from '../components/LogStream'
 
 interface LintIssue {
@@ -33,24 +33,68 @@ const TYPE_CLASSES: Record<LintIssue['type'], string> = {
 
 export default function LintReport() {
   const [report, setReport] = useState<Report | null>(null)
-  const [running, setRunning] = useState(false)
+  const [submittingRun, setSubmittingRun] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [status, setStatus] = useState<{ running: boolean; pending: number }>({
+    running: false,
+    pending: 0,
+  })
   const [fixingIndex, setFixingIndex] = useState<number | null>(null)
 
+  useEffect(() => {
+    const poll = window.setInterval(async () => {
+      try {
+        const response = await fetch('/api/lint/status')
+        const payload = (await response.json()) as { running?: boolean; pending?: number }
+        setStatus({
+          running: Boolean(payload.running),
+          pending: payload.pending ?? 0,
+        })
+      } catch {
+        // keep previous status
+      }
+    }, 2000)
+
+    return () => window.clearInterval(poll)
+  }, [])
+
   async function handleRun() {
-    setRunning(true)
+    setSubmittingRun(true)
     try {
       await fetch('/api/lint/run', { method: 'POST' })
       const pollId = window.setInterval(async () => {
-        const response = await fetch('/api/lint/report')
-        const data = (await response.json()) as { report: Report | null }
-        if (data.report) {
-          setReport(data.report)
-          setRunning(false)
+        try {
+          const statusResponse = await fetch('/api/lint/status')
+          const statusData = (await statusResponse.json()) as { running?: boolean; pending?: number }
+          const running = Boolean(statusData.running)
+          const pending = statusData.pending ?? 0
+          if (running || pending > 0) {
+            return
+          }
+
           window.clearInterval(pollId)
+          const reportResponse = await fetch('/api/lint/report')
+          const reportData = (await reportResponse.json()) as { report: Report | null }
+          if (reportData.report) {
+            setReport(reportData.report)
+          }
+        } catch {
+          // keep polling
         }
       }, 2000)
     } catch {
-      setRunning(false)
+      // noop
+    } finally {
+      setSubmittingRun(false)
+    }
+  }
+
+  async function handleCancel() {
+    setCancelling(true)
+    try {
+      await fetch('/api/lint/cancel', { method: 'POST' })
+    } finally {
+      setCancelling(false)
     }
   }
 
@@ -88,12 +132,23 @@ export default function LintReport() {
             <button
               type="button"
               onClick={() => void handleRun()}
-              disabled={running}
+              disabled={submittingRun || status.running}
               className="rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white disabled:opacity-50"
             >
-              {running ? '检查中...' : '运行质检'}
+              {submittingRun ? '提交中...' : status.running ? '质检进行中' : '运行质检'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCancel()}
+              disabled={cancelling || (!status.running && status.pending === 0)}
+              className="rounded-xl border border-rose-300 px-4 py-3 text-sm font-medium text-rose-700 disabled:opacity-50"
+            >
+              {cancelling ? '中断中...' : '中断质检'}
             </button>
           </div>
+          <p className="mt-3 text-sm text-slate-500">
+            状态：{status.running ? '运行中' : '空闲'}，排队任务：{status.pending}
+          </p>
           {report ? (
             <div className="mt-4 space-y-1 text-sm text-slate-500">
               <p>

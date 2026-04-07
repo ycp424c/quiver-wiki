@@ -121,4 +121,48 @@ describe('createLintRoutes', () => {
       },
     })
   })
+
+  it('supports cancelling a running lint task', async () => {
+    const queue = new TaskQueue()
+    const app = new Hono()
+    app.route(
+      '/api/lint',
+      createLintRoutes(
+        createStoreStub(),
+        new WikiSearch(),
+        async () => ({
+          async chat(_messages, options) {
+            await new Promise<void>((resolve, reject) => {
+              const timer = setTimeout(resolve, 120)
+              options?.signal?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer)
+                  reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+                },
+                { once: true },
+              )
+            })
+            return JSON.stringify({ reviewTargets: [] })
+          },
+        }),
+        queue,
+        'schema',
+      ),
+    )
+
+    const runResponse = await app.request('/api/lint/run', { method: 'POST' })
+    expect(runResponse.status).toBe(200)
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const cancelResponse = await app.request('/api/lint/cancel', { method: 'POST' })
+    expect(cancelResponse.status).toBe(200)
+    await expect(cancelResponse.json()).resolves.toMatchObject({
+      status: 'cancel-requested',
+    })
+
+    await queue.waitForAll()
+    const statusResponse = await app.request('/api/lint/status')
+    await expect(statusResponse.json()).resolves.toEqual({ running: false, pending: 0 })
+  })
 })

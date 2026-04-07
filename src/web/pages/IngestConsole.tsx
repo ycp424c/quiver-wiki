@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import LogStream from '../components/LogStream'
 
 interface ScanResult {
@@ -16,7 +16,29 @@ interface ScanResult {
 export default function IngestConsole() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null)
   const [scanning, setScanning] = useState(false)
-  const [ingesting, setIngesting] = useState(false)
+  const [submittingIngest, setSubmittingIngest] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [status, setStatus] = useState<{ running: boolean; pending: number }>({
+    running: false,
+    pending: 0,
+  })
+
+  useEffect(() => {
+    const poll = window.setInterval(async () => {
+      try {
+        const response = await fetch('/api/ingest/status')
+        const payload = (await response.json()) as { running?: boolean; pending?: number }
+        setStatus({
+          running: Boolean(payload.running),
+          pending: payload.pending ?? 0,
+        })
+      } catch {
+        // keep previous status
+      }
+    }, 2000)
+
+    return () => window.clearInterval(poll)
+  }, [])
 
   async function handleScan() {
     setScanning(true)
@@ -29,7 +51,7 @@ export default function IngestConsole() {
   }
 
   async function handleIngest() {
-    setIngesting(true)
+    setSubmittingIngest(true)
     try {
       await fetch('/api/ingest/run', {
         method: 'POST',
@@ -37,9 +59,21 @@ export default function IngestConsole() {
         body: JSON.stringify({}),
       })
     } finally {
-      setIngesting(false)
+      setSubmittingIngest(false)
     }
   }
+
+  async function handleCancel() {
+    setCancelling(true)
+    try {
+      await fetch('/api/ingest/cancel', { method: 'POST' })
+    } finally {
+      setCancelling(false)
+    }
+  }
+
+  const ingestRunning = status.running
+  const ingestQueued = status.pending > 0
 
   return (
     <section className="h-full overflow-auto px-8 py-8">
@@ -63,13 +97,24 @@ export default function IngestConsole() {
               <button
                 type="button"
                 onClick={() => void handleIngest()}
-                disabled={ingesting}
+                disabled={submittingIngest || ingestRunning}
                 className="rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white disabled:opacity-50"
               >
-                {ingesting ? '已提交...' : '开始摄入'}
+                {submittingIngest ? '提交中...' : ingestRunning ? '摄入进行中' : '开始摄入'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCancel()}
+                disabled={cancelling || (!ingestRunning && !ingestQueued)}
+                className="rounded-xl border border-rose-300 px-4 py-3 text-sm font-medium text-rose-700 disabled:opacity-50"
+              >
+                {cancelling ? '中断中...' : '中断摄入'}
               </button>
             </div>
           </div>
+          <p className="mt-3 text-sm text-slate-500">
+            状态：{ingestRunning ? '运行中' : '空闲'}，排队任务：{status.pending}
+          </p>
         </header>
 
         {scanResult ? (

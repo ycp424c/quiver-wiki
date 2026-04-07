@@ -13,12 +13,17 @@ export class OpenAIProvider implements LLMProvider {
   }
 
   async chat(messages: Message[], options?: LLMOptions): Promise<string> {
-    const response = await this.client.chat.completions.create({
-      model: this.model,
-      messages,
-      temperature: options?.temperature ?? 0.3,
-      max_tokens: options?.maxTokens ?? 4096,
-    })
+    const response = await this.client.chat.completions.create(
+      {
+        model: this.model,
+        messages,
+        temperature: options?.temperature ?? 0.3,
+        max_tokens: options?.maxTokens ?? 4096,
+      },
+      {
+        signal: options?.signal,
+      },
+    )
 
     return response.choices[0]?.message?.content ?? ''
   }

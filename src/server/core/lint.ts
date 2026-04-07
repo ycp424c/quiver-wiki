@@ -19,6 +19,27 @@ export interface LintReport {
   savedReportPath?: string
 }
 
+interface LintRunOptions {
+  emitProgress?: (message: string) => void
+  signal?: AbortSignal
+}
+
+function createAbortError(stage: string): Error {
+  const error = new Error(`[lint/${stage}] 任务已中断`)
+  error.name = 'TaskCancelledError'
+  return error
+}
+
+function throwIfAborted(signal: AbortSignal | undefined, stage: string): void {
+  if (signal?.aborted) {
+    throw createAbortError(stage)
+  }
+}
+
+function isCancellationError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TaskCancelledError' || error.name === 'AbortError')
+}
+
 function parseJsonArray<T>(rawResponse: string): T[] {
   let json = rawResponse.trim()
   if (json.startsWith('```')) {
@@ -34,10 +55,16 @@ export class LintPipeline {
     private readonly schema: string,
   ) {}
 
-  async run(): Promise<LintReport> {
+  async run(options: LintRunOptions = {}): Promise<LintReport> {
+    const emit = options.emitProgress ?? (() => {})
+    const signal = options.signal
+    throwIfAborted(signal, 'start')
+    emit('读取页面、索引和最近日志...')
     const pages = await this.store.readAllPages()
     const index = (await this.store.readIndex()) ?? ''
     const recentLogs = await this.store.readRecentLogEntries(10)
+    emit(`规则检查上下文就绪 pages=${pages.length} recentLogs=${recentLogs.length}`)
+    throwIfAborted(signal, 'rules')
     const ruleBasedIssues = collectDeterministicLintIssues(pages, index, recentLogs).map<LintIssue>((issue) => ({
       ...issue,
       detectionMethod: 'rule-based',
@@ -50,6 +77,8 @@ export class LintPipeline {
 
     let llmIssues: LintIssue[] = []
     try {
+      throwIfAborted(signal, 'llm-targets')
+      emit('开始 LLM 深查目标筛选...')
       const reviewTargetMessages: Message[] = [
         {
           role: 'system',
@@ -76,10 +105,12 @@ export class LintPipeline {
       ]
 
       const reviewTargets = parseJsonResponse<{ reviewTargets: Array<{ pages: string[]; reason: string }> }>(
-        await this.llm.chat(reviewTargetMessages),
+        await this.llm.chat(reviewTargetMessages, { signal }),
       ).reviewTargets
+      emit(`LLM 深查目标筛选完成 targets=${reviewTargets.length}`)
 
       for (const target of reviewTargets) {
+        throwIfAborted(signal, 'llm-detail')
         const targetContent = await Promise.all(
           target.pages.map(async (pagePath) => {
             const content = await this.store.readPage(pagePath)
@@ -102,12 +133,18 @@ export class LintPipeline {
           },
         ]
 
-        llmIssues.push(...parseJsonArray<LintIssue>(await this.llm.chat(detailMessages)))
+        llmIssues.push(...parseJsonArray<LintIssue>(await this.llm.chat(detailMessages, { signal })))
       }
-    } catch {
+      emit(`LLM 深查完成 issues=${llmIssues.length}`)
+    } catch (error) {
+      if (isCancellationError(error)) {
+        throw error
+      }
       llmIssues = []
+      emit(`LLM 深查阶段失败，已回退为仅规则检查: ${String(error)}`)
     }
 
+    throwIfAborted(signal, 'persist')
     const report: LintReport = {
       issues: [...ruleBasedIssues, ...llmIssues],
       scannedPages: pages.length,
@@ -120,6 +157,7 @@ export class LintPipeline {
     await this.store.writeArtifact(archivePath, serializedReport)
     await this.store.writeArtifact('reports/lint/latest.json', serializedReport)
 
+    throwIfAborted(signal, 'log')
     await this.store.appendStructuredLog('lint', 'Wiki health check', [
       `pages: ${report.scannedPages}`,
       `issues: ${report.issues.length}`,

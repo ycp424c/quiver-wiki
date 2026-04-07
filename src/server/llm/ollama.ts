@@ -16,6 +16,7 @@ export class OllamaProvider implements LLMProvider {
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: options?.signal,
       body: JSON.stringify({
         model: this.model,
         messages,

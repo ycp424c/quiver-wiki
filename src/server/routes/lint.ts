@@ -16,14 +16,36 @@ export function createLintRoutes(
   let lastReport: LintReport | null = null
 
   app.post('/run', async (context) => {
-    queue.enqueue('lint', async (emit) => {
+    queue.enqueue('lint', async (emit, control) => {
+      control.throwIfCancelled()
       emit('开始 Wiki 质检...')
       const pipeline = new LintPipeline(store, await getLLM(), schema)
-      lastReport = await pipeline.run()
+      lastReport = await pipeline.run({
+        signal: control.signal,
+        emitProgress: (message) => emit(`[lint] ${message}`),
+      })
+      control.throwIfCancelled()
       emit(`质检完成，发现 ${lastReport.issues.length} 个问题`)
     })
 
     return context.json({ status: 'queued' })
+  })
+
+  app.post('/cancel', (context) => {
+    const result = queue.cancel('lint')
+    if (!result.cancelledRunning && result.removedPending === 0) {
+      return context.json({ status: 'idle' })
+    }
+
+    return context.json({
+      status: 'cancel-requested',
+      running: result.cancelledRunning,
+      removedPending: result.removedPending,
+    })
+  })
+
+  app.get('/status', (context) => {
+    return context.json(queue.getTaskStatus('lint'))
   })
 
   app.get('/report', async (context) => {

@@ -6,6 +6,7 @@ export interface Message {
 export interface LLMOptions {
   temperature?: number
   maxTokens?: number
+  signal?: AbortSignal
 }
 
 export interface LLMProvider {
