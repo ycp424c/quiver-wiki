@@ -1,0 +1,91 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+
+export default function Sidebar() {
+  const [pages, setPages] = useState<string[]>([])
+  const [filter, setFilter] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activePage = searchParams.get('page') ?? ''
+
+  useEffect(() => {
+    fetch('/api/wiki/pages')
+      .then(async (response) => response.json())
+      .then((data: { pages: string[] }) => setPages(data.pages ?? []))
+      .catch(() => setPages([]))
+  }, [])
+
+  const filteredPages = useMemo(
+    () => pages.filter((page) => page.toLowerCase().includes(filter.toLowerCase())),
+    [filter, pages],
+  )
+  const topics = filteredPages.filter((page) => page.startsWith('topics/'))
+  const entities = filteredPages.filter((page) => page.startsWith('entities/'))
+
+  return (
+    <aside className="flex h-full w-72 flex-col border-r border-slate-200 bg-white/80 backdrop-blur">
+      <div className="border-b border-slate-200 px-4 py-4">
+        <input
+          type="text"
+          placeholder="搜索页面..."
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none transition focus:border-slate-400 focus:bg-white"
+        />
+      </div>
+      <div className="flex-1 overflow-y-auto px-3 py-4">
+        <Section
+          title="主题"
+          pages={topics}
+          activePage={activePage}
+          onSelect={(page) => setSearchParams({ page })}
+        />
+        <Section
+          title="实体"
+          pages={entities}
+          activePage={activePage}
+          onSelect={(page) => setSearchParams({ page })}
+        />
+      </div>
+    </aside>
+  )
+}
+
+function Section({
+  title,
+  pages,
+  activePage,
+  onSelect,
+}: {
+  title: string
+  pages: string[]
+  activePage: string
+  onSelect: (page: string) => void
+}) {
+  if (pages.length === 0) {
+    return null
+  }
+
+  return (
+    <section className="mb-6">
+      <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-[0.24em] text-slate-400">{title}</h2>
+      <div className="space-y-1">
+        {pages.map((page) => {
+          const label = page.replace(/^(topics|entities)\//, '').replace(/\.md$/, '')
+          const active = activePage === page
+          return (
+            <button
+              key={page}
+              type="button"
+              onClick={() => onSelect(page)}
+              className={`block w-full rounded-lg px-3 py-2 text-left text-sm transition ${
+                active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {label}
+            </button>
+          )
+        })}
+      </div>
+    </section>
+  )
+}

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
@@ -12,7 +12,13 @@ export default defineConfig({
   resolve: {
     alias: {
       '@web': path.resolve(__dirname, 'src/web'),
+      '@server': path.resolve(__dirname, 'src/server'),
     },
+  },
+  test: {
+    root: '.',
+    environment: 'node',
+    include: ['test/**/*.test.ts'],
   },
   server: {
     port: 5173,
