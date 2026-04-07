@@ -1,6 +1,6 @@
 import type { LLMProvider, Message } from '../llm/types'
-import type { StructuredLogEntry, WikiPage } from './wiki-store'
 import { WikiStore } from './wiki-store'
+import { collectDeterministicLintIssues } from './validate-ingest'
 
 export interface LintIssue {
   type: 'contradiction' | 'orphan' | 'stale' | 'missing-link'
@@ -37,33 +37,10 @@ export class LintPipeline {
     const pages = await this.store.readAllPages()
     const index = (await this.store.readIndex()) ?? ''
     const recentLogs = await this.store.readRecentLogEntries(10)
-    const orphanIssues = pages
-      .filter((page) => !index.includes(page.path))
-      .map<LintIssue>((page) => ({
-        type: 'orphan',
-        description: `页面 ${page.path} 未被 index.md 引用`,
-        pages: [page.path],
-        detectionMethod: 'rule-based',
-        confidence: 1,
-      }))
-    const existingPaths = new Set(pages.map((page) => page.path))
-    const missingLinkIssues: LintIssue[] = []
-    for (const page of pages) {
-      const links = Array.from(page.content.matchAll(/\[\[([^\]]+)\]\]/g)).map((match) => match[1])
-      for (const link of links) {
-        if (this.resolveWikiLink(link, existingPaths)) {
-          continue
-        }
-        missingLinkIssues.push({
-          type: 'missing-link',
-          description: `页面 ${page.path} 引用了不存在的 Wiki 页面 [[${link}]]`,
-          pages: [page.path],
-          detectionMethod: 'rule-based',
-          confidence: 1,
-        })
-      }
-    }
-    const staleIssues = this.findStaleIssues(pages, recentLogs)
+    const ruleBasedIssues = collectDeterministicLintIssues(pages, index, recentLogs).map<LintIssue>((issue) => ({
+      ...issue,
+      detectionMethod: 'rule-based',
+    }))
 
     const summaries = pages.map((page) => ({
       path: page.path,
@@ -131,7 +108,7 @@ export class LintPipeline {
     }
 
     const report: LintReport = {
-      issues: [...orphanIssues, ...missingLinkIssues, ...staleIssues, ...llmIssues],
+      issues: [...ruleBasedIssues, ...llmIssues],
       scannedPages: pages.length,
       timestamp: new Date().toISOString(),
     }
@@ -177,153 +154,6 @@ export class LintPipeline {
       `pages: ${issue.pages.join(', ')}`,
       `summary: 已根据建议修复相关页面`,
     ])
-  }
-
-  private resolveWikiLink(link: string, existingPaths: Set<string>): string | null {
-    const normalized = link.trim().replace(/\s+/g, '-').toLowerCase()
-    const candidates = [
-      `topics/${normalized}.md`,
-      `entities/${normalized}.md`,
-      `analyses/${normalized}.md`,
-      `comparisons/${normalized}.md`,
-    ]
-    return candidates.find((candidate) => existingPaths.has(candidate)) ?? null
-  }
-
-  private findStaleIssues(pages: WikiPage[], recentLogs: StructuredLogEntry[]): LintIssue[] {
-    const updatedPages = this.extractUpdatedPages(recentLogs)
-    const candidates = pages.map((page) => {
-      const title = this.extractTitle(page)
-      return {
-        page,
-        title,
-        directory: page.path.split('/')[0] ?? '',
-        maxYear: this.extractMaxYear(`${page.path}\n${title}\n${page.content}`),
-        topicTokens: this.extractTopicTokens(page.path, title, page.content),
-        explicitlyHistorical: /(已过时|已归档|历史记录|历史页面|superseded|obsolete)/i.test(page.content),
-      }
-    })
-
-    const issues: LintIssue[] = []
-    const seenPairs = new Set<string>()
-
-    for (const older of candidates) {
-      if (older.explicitlyHistorical || older.maxYear === null || older.topicTokens.length === 0) {
-        continue
-      }
-      const olderYear = older.maxYear
-
-      const newer = candidates
-        .filter((candidate) => {
-          if (candidate.page.path === older.page.path || candidate.directory !== older.directory) {
-            return false
-          }
-          if (candidate.maxYear === null || candidate.maxYear <= olderYear) {
-            return false
-          }
-          if (updatedPages.size > 0 && !updatedPages.has(candidate.page.path)) {
-            return false
-          }
-          return candidate.topicTokens.some((token) => older.topicTokens.includes(token))
-        })
-        .sort((left, right) => (right.maxYear ?? 0) - (left.maxYear ?? 0))[0]
-
-      if (!newer) {
-        continue
-      }
-
-      const pairKey = [older.page.path, newer.page.path].sort().join('::')
-      if (seenPairs.has(pairKey)) {
-        continue
-      }
-      seenPairs.add(pairKey)
-
-      issues.push({
-        type: 'stale',
-        description: `页面 ${older.page.path} 的内容年份停留在 ${olderYear}，而 ${newer.page.path} 已提供 ${newer.maxYear} 的同主题更新，可能已被 supersede`,
-        pages: [older.page.path, newer.page.path],
-        suggestedFix: `检查 ${older.page.path} 是否应标记为历史页面，并链接到 ${newer.page.path}`,
-        detectionMethod: 'rule-based',
-        confidence: updatedPages.has(newer.page.path) ? 0.92 : 0.72,
-        suggestedFollowup: `核对 ${older.title} 与 ${newer.title} 是否应合并或在旧页中标明已被更新`,
-      })
-    }
-
-    return issues
-  }
-
-  private extractUpdatedPages(recentLogs: StructuredLogEntry[]): Set<string> {
-    const updatedPages = new Set<string>()
-    for (const entry of recentLogs) {
-      const pageDetail = entry.details.find((detail) => detail.startsWith('pages: '))
-      if (!pageDetail) {
-        continue
-      }
-      for (const pagePath of pageDetail
-        .slice('pages: '.length)
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean)) {
-        if (pagePath !== 'none') {
-          updatedPages.add(pagePath)
-        }
-      }
-    }
-    return updatedPages
-  }
-
-  private extractTitle(page: WikiPage): string {
-    return page.content.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? page.path.split('/').pop()?.replace(/\.md$/, '') ?? page.path
-  }
-
-  private extractMaxYear(text: string): number | null {
-    const years = Array.from(text.matchAll(/\b(19|20)\d{2}\b/g)).map((match) => Number(match[0]))
-    if (years.length === 0) {
-      return null
-    }
-    return Math.max(...years)
-  }
-
-  private extractTopicTokens(pagePath: string, title: string, content: string): string[] {
-    const stopwords = new Set([
-      'topic',
-      'topics',
-      'entity',
-      'entities',
-      'analysis',
-      'analyses',
-      'comparison',
-      'comparisons',
-      'summary',
-      'plan',
-      'old',
-      'new',
-      'record',
-      'records',
-      'note',
-      'notes',
-      '总结',
-      '对比',
-      '分析',
-      '计划',
-      '旧',
-      '新',
-      '记录',
-      '年度',
-      '历史',
-      '页面',
-    ])
-    const rawTokens = `${pagePath}\n${title}\n${content.slice(0, 120)}`
-      .toLowerCase()
-      .match(/[\p{Script=Han}]{2,}|[a-z][a-z0-9-]{1,}/gu)
-
-    return Array.from(
-      new Set(
-        (rawTokens ?? [])
-          .map((token) => token.replace(/^-+|-+$/g, ''))
-          .filter((token) => token && !stopwords.has(token) && !/^(19|20)\d{2}$/.test(token)),
-      ),
-    )
   }
 }
 

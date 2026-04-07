@@ -9,6 +9,7 @@
     "dev:web": "vite",
     "build": "vite build && tsc -p tsconfig.node.json",
     "start": "node dist/server/index.js",
+    "validate:ingest": "tsx scripts/validate-ingest.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },
