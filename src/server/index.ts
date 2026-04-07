@@ -48,7 +48,7 @@ export async function createApp() {
     saveConfig: saveLLMConfig,
     discoverModels,
   }))
-  app.route('/api/ingest', createIngestRoutes(config, store, search, state, getLLM, queue, schema))
+  app.route('/api/ingest', createIngestRoutes(config, store, search, state, getLLM, queue, schema, loadLLMConfig))
   app.route('/api/query', createQueryRoutes(store, search, getLLM, schema))
   app.route('/api/lint', createLintRoutes(store, search, getLLM, queue, schema))
 

@@ -27,4 +27,26 @@ export class OpenAIProvider implements LLMProvider {
 
     return response.choices[0]?.message?.content ?? ''
   }
+
+  async *streamChat(messages: Message[], options?: LLMOptions): AsyncIterable<string> {
+    const stream = await this.client.chat.completions.create(
+      {
+        model: this.model,
+        messages,
+        temperature: options?.temperature ?? 0.3,
+        max_tokens: options?.maxTokens ?? 4096,
+        stream: true,
+      },
+      {
+        signal: options?.signal,
+      },
+    )
+
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta?.content
+      if (typeof delta === 'string' && delta.length > 0) {
+        yield delta
+      }
+    }
+  }
 }

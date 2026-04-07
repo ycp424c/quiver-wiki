@@ -7,6 +7,7 @@ export interface LLMSettingsForm {
   model: string
   apiKey: string
   baseUrl: string
+  contextWindowTokens: number
 }
 
 export interface ModelDiscoveryPayload {
@@ -20,12 +21,14 @@ const DEFAULT_BASE_URLS: Record<ProviderOption, string> = {
   claude: 'https://api.anthropic.com',
   ollama: 'http://localhost:11434',
 }
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000
 
 const EMPTY_FORM: LLMSettingsForm = {
   provider: 'openai',
   model: '',
   apiKey: '',
   baseUrl: DEFAULT_BASE_URLS.openai,
+  contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
 }
 
 export function useLLMSettings(open: boolean) {
@@ -49,6 +52,10 @@ export function useLLMSettings(open: boolean) {
         ...data.llm,
         baseUrl: data.llm.baseUrl || DEFAULT_BASE_URLS[data.llm.provider],
         apiKey: data.llm.apiKey ?? '',
+        contextWindowTokens:
+          typeof data.llm.contextWindowTokens === 'number' && Number.isFinite(data.llm.contextWindowTokens)
+            ? Math.trunc(data.llm.contextWindowTokens)
+            : DEFAULT_CONTEXT_WINDOW_TOKENS,
       }
       setForm(nextForm)
       await refreshModels(nextForm)

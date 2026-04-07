@@ -11,6 +11,7 @@ export interface LLMOptions {
 
 export interface LLMProvider {
   chat(messages: Message[], options?: LLMOptions): Promise<string>
+  streamChat?(messages: Message[], options?: LLMOptions): AsyncIterable<string>
 }
 
 export interface LLMConfig {
@@ -18,4 +19,5 @@ export interface LLMConfig {
   model: string
   apiKey?: string
   baseUrl?: string
+  contextWindowTokens?: number
 }

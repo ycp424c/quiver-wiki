@@ -154,6 +154,29 @@ export default function LLMSettingsModal({
             />
           </Field>
 
+          <Field label="上下文窗口 Token">
+            <input
+              type="number"
+              min={2048}
+              max={2000000}
+              step={1024}
+              value={form.contextWindowTokens}
+              onChange={(event) =>
+                setForm((current) => ({
+                  ...current,
+                  contextWindowTokens: Number.isFinite(Number(event.target.value))
+                    ? Math.max(2048, Math.trunc(Number(event.target.value)))
+                    : current.contextWindowTokens,
+                }))
+              }
+              placeholder="例如 128000"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-slate-400 focus:bg-white"
+            />
+            <p className="mt-2 text-xs text-slate-500">
+              ingest 预算会按该值动态计算。不同模型请填写对应上下文大小。
+            </p>
+          </Field>
+
           <Field
             label="API Key"
             actions={

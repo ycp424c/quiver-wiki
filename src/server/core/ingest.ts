@@ -49,11 +49,44 @@ const MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 const TOKEN_TO_CHAR_RATIO = 3.5
 const INPUT_BUDGET_RATIO = 0.68
 const MAX_APPLY_BATCH_PAGES = 3
+const DEFAULT_APPLY_BATCH_CONCURRENCY = 3
+const DEFAULT_FIRST_TOKEN_TIMEOUT_MS = 20_000
+const DEFAULT_IDLE_TOKEN_TIMEOUT_MS = 30_000
+const DEFAULT_PLANNING_HARD_TIMEOUT_MS = 120_000
+const DEFAULT_APPLY_HARD_TIMEOUT_MS = 180_000
+const MIN_ADAPTIVE_HARD_TIMEOUT_MS = 60_000
+const MAX_ADAPTIVE_HARD_TIMEOUT_MS = 600_000
+const ADAPTIVE_TIMEOUT_MULTIPLIER = 1.8
+const LLM_LATENCY_SAMPLE_LIMIT = 120
+const LLM_LATENCY_STATS_ARTIFACT = 'runtime/ingest-llm-latency.json'
 const APPLY_JSON_RETRY_LIMIT = 2
+const PLANNING_JSON_RETRY_LIMIT = 2
 const MIN_PLANNING_OUTPUT_TOKENS = 5_120
 const MAX_PLANNING_OUTPUT_TOKENS = 16_000
 const MIN_APPLY_OUTPUT_TOKENS = 8_192
 const MAX_APPLY_OUTPUT_TOKENS = 32_000
+
+type LlmStageKey = 'planning' | 'apply'
+
+interface IngestLlmTimeoutConfig {
+  firstTokenMs: number
+  idleTokenMs: number
+  planningHardMs: number
+  applyHardMs: number
+}
+
+interface IngestLlmStageLatencyStats {
+  count: number
+  p95Ms: number
+  samplesMs: number[]
+  lastMs: number
+}
+
+interface IngestLlmLatencyStats {
+  version: 1
+  updatedAt: string
+  stages: Record<LlmStageKey, IngestLlmStageLatencyStats>
+}
 
 interface IngestContextPlanningLimits {
   maxPageListChars: number
@@ -186,12 +219,145 @@ function chunkBySize<T>(items: T[], size: number): T[][] {
   return result
 }
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) {
+    return []
+  }
+
+  const normalizedConcurrency = Math.max(1, Math.trunc(concurrency))
+  const maxWorkers = Math.min(normalizedConcurrency, items.length)
+  const results = new Array<R>(items.length)
+  let cursor = 0
+
+  const runWorker = async () => {
+    while (true) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) {
+        return
+      }
+      results[index] = await worker(items[index], index)
+    }
+  }
+
+  await Promise.all(Array.from({ length: maxWorkers }, () => runWorker()))
+  return results
+}
+
 function isTruncatedJsonError(error: unknown): boolean {
   const text = String(error)
   return (
     text.includes('LLM 返回 JSON 解析失败') &&
     (text.includes('Unterminated string in JSON') || text.includes('Unexpected end of JSON input'))
   )
+}
+
+function isLlmTimeoutError(error: unknown): boolean {
+  return String(error).includes('LLM 超时')
+}
+
+function isEmptyLlmResponseError(error: unknown): boolean {
+  return String(error).includes('LLM 返回空响应')
+}
+
+function isRetriableLlmError(error: unknown): boolean {
+  return (
+    isTruncatedJsonError(error) ||
+    isLlmTimeoutError(error) ||
+    isEmptyLlmResponseError(error)
+  )
+}
+
+function createLlmTimeoutError(stage: string, timeoutMs: number): Error {
+  return new Error(`[${stage}] LLM 超时（>${timeoutMs}ms）`)
+}
+
+function createEmptyLlmResponseError(stage: string): Error {
+  return new Error(`[${stage}] LLM 返回空响应`)
+}
+
+function createDefaultStageLatencyStats(): IngestLlmStageLatencyStats {
+  return {
+    count: 0,
+    p95Ms: 0,
+    samplesMs: [],
+    lastMs: 0,
+  }
+}
+
+function createDefaultLlmLatencyStats(): IngestLlmLatencyStats {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    stages: {
+      planning: createDefaultStageLatencyStats(),
+      apply: createDefaultStageLatencyStats(),
+    },
+  }
+}
+
+function toFiniteNumber(value: unknown): number | null {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(parsed)) {
+    return null
+  }
+  return parsed
+}
+
+function normalizeStageLatencyStats(value: unknown): IngestLlmStageLatencyStats {
+  if (!value || typeof value !== 'object') {
+    return createDefaultStageLatencyStats()
+  }
+  const record = value as {
+    count?: unknown
+    p95Ms?: unknown
+    samplesMs?: unknown
+    lastMs?: unknown
+  }
+  const samplesMs = Array.isArray(record.samplesMs)
+    ? record.samplesMs
+        .map((sample) => toFiniteNumber(sample))
+        .filter((sample): sample is number => sample !== null && sample >= 0)
+    : []
+  return {
+    count: Math.max(0, Math.trunc(toFiniteNumber(record.count) ?? 0)),
+    p95Ms: Math.max(0, Math.trunc(toFiniteNumber(record.p95Ms) ?? 0)),
+    lastMs: Math.max(0, Math.trunc(toFiniteNumber(record.lastMs) ?? 0)),
+    samplesMs: samplesMs.slice(-LLM_LATENCY_SAMPLE_LIMIT),
+  }
+}
+
+function normalizeLlmLatencyStats(value: unknown): IngestLlmLatencyStats {
+  if (!value || typeof value !== 'object') {
+    return createDefaultLlmLatencyStats()
+  }
+  const record = value as {
+    version?: unknown
+    updatedAt?: unknown
+    stages?: unknown
+  }
+  const stages = (record.stages ?? {}) as Record<string, unknown>
+  return {
+    version: 1,
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : new Date().toISOString(),
+    stages: {
+      planning: normalizeStageLatencyStats(stages.planning),
+      apply: normalizeStageLatencyStats(stages.apply),
+    },
+  }
+}
+
+function computeP95(samplesMs: number[]): number {
+  if (samplesMs.length === 0) {
+    return 0
+  }
+  const sorted = [...samplesMs].sort((left, right) => left - right)
+  const index = Math.max(0, Math.ceil(sorted.length * 0.95) - 1)
+  return Math.max(0, Math.trunc(sorted[index] ?? 0))
 }
 
 function truncateMiddle(text: string, maxChars: number): TruncatedText {
@@ -364,6 +530,10 @@ function parseJsonResponse<T>(rawResponse: string, stage: string): T {
 
 export class IngestPipeline {
   private readonly contextLimits: IngestContextLimits
+  private readonly llmTimeouts: IngestLlmTimeoutConfig
+  private llmLatencyStatsCache: IngestLlmLatencyStats | null = null
+  private llmLatencyStatsLoaded = false
+  private llmLatencyStatsWriteQueue: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly store: WikiStore,
@@ -371,9 +541,226 @@ export class IngestPipeline {
     private readonly state: SourcesState,
     private readonly llm: LLMProvider,
     private readonly schema: string,
-    options?: { contextWindowTokens?: number },
+    options?: {
+      contextWindowTokens?: number
+      llmRequestTimeoutMs?: number
+      llmTimeouts?: Partial<IngestLlmTimeoutConfig>
+    },
   ) {
     this.contextLimits = computeIngestContextLimits(options?.contextWindowTokens)
+    const legacyTimeoutMs = Math.max(
+      5_000,
+      Math.trunc(options?.llmRequestTimeoutMs ?? DEFAULT_PLANNING_HARD_TIMEOUT_MS),
+    )
+    this.llmTimeouts = {
+      firstTokenMs: Math.max(
+        10,
+        Math.trunc(options?.llmTimeouts?.firstTokenMs ?? DEFAULT_FIRST_TOKEN_TIMEOUT_MS),
+      ),
+      idleTokenMs: Math.max(
+        10,
+        Math.trunc(options?.llmTimeouts?.idleTokenMs ?? DEFAULT_IDLE_TOKEN_TIMEOUT_MS),
+      ),
+      planningHardMs: Math.max(
+        100,
+        Math.trunc(options?.llmTimeouts?.planningHardMs ?? legacyTimeoutMs ?? DEFAULT_PLANNING_HARD_TIMEOUT_MS),
+      ),
+      applyHardMs: Math.max(
+        100,
+        Math.trunc(options?.llmTimeouts?.applyHardMs ?? legacyTimeoutMs ?? DEFAULT_APPLY_HARD_TIMEOUT_MS),
+      ),
+    }
+  }
+
+  private async loadLlmLatencyStats(): Promise<IngestLlmLatencyStats> {
+    if (this.llmLatencyStatsLoaded && this.llmLatencyStatsCache) {
+      return this.llmLatencyStatsCache
+    }
+
+    try {
+      const raw = await this.store.readArtifact(LLM_LATENCY_STATS_ARTIFACT)
+      this.llmLatencyStatsCache = raw
+        ? normalizeLlmLatencyStats(JSON.parse(raw))
+        : createDefaultLlmLatencyStats()
+    } catch {
+      this.llmLatencyStatsCache = createDefaultLlmLatencyStats()
+    }
+    this.llmLatencyStatsLoaded = true
+    return this.llmLatencyStatsCache
+  }
+
+  private async writeLlmLatencyStats(): Promise<void> {
+    if (!this.llmLatencyStatsCache) {
+      return
+    }
+    await this.store.writeArtifact(
+      LLM_LATENCY_STATS_ARTIFACT,
+      `${JSON.stringify(this.llmLatencyStatsCache, null, 2)}\n`,
+    )
+  }
+
+  private async enqueueLlmLatencyStatsUpdate(
+    updater: (stats: IngestLlmLatencyStats) => void,
+  ): Promise<void> {
+    const task = async () => {
+      const stats = await this.loadLlmLatencyStats()
+      updater(stats)
+      stats.updatedAt = new Date().toISOString()
+      await this.writeLlmLatencyStats()
+    }
+    this.llmLatencyStatsWriteQueue = this.llmLatencyStatsWriteQueue.then(task, task)
+    await this.llmLatencyStatsWriteQueue
+  }
+
+  private async recordLlmLatency(stage: LlmStageKey, durationMs: number): Promise<void> {
+    const normalizedDuration = Math.max(1, Math.trunc(durationMs))
+    await this.enqueueLlmLatencyStatsUpdate((stats) => {
+      const stageStats = stats.stages[stage]
+      stageStats.count += 1
+      stageStats.lastMs = normalizedDuration
+      stageStats.samplesMs = [...stageStats.samplesMs, normalizedDuration].slice(-LLM_LATENCY_SAMPLE_LIMIT)
+      stageStats.p95Ms = computeP95(stageStats.samplesMs)
+    })
+  }
+
+  private async getHardTimeoutMs(stage: LlmStageKey): Promise<number> {
+    const stats = await this.loadLlmLatencyStats()
+    const p95Ms = stats.stages[stage].p95Ms
+    if (p95Ms > 0) {
+      return clampNumber(
+        Math.trunc(p95Ms * ADAPTIVE_TIMEOUT_MULTIPLIER),
+        MIN_ADAPTIVE_HARD_TIMEOUT_MS,
+        MAX_ADAPTIVE_HARD_TIMEOUT_MS,
+      )
+    }
+
+    return stage === 'planning'
+      ? this.llmTimeouts.planningHardMs
+      : this.llmTimeouts.applyHardMs
+  }
+
+  private async callLlmWithAdaptiveTimeout(options: {
+    stage: LlmStageKey
+    stageLabel: string
+    messages: Message[]
+    maxTokens: number
+    signal?: AbortSignal
+  }): Promise<string> {
+    throwIfAborted(options.signal, options.stageLabel)
+
+    const startedAt = Date.now()
+    const hardTimeoutMs = await this.getHardTimeoutMs(options.stage)
+    const requestAbortController = new AbortController()
+    let parentAbortListener: (() => void) | null = null
+    if (options.signal) {
+      parentAbortListener = () => requestAbortController.abort(options.signal?.reason)
+      options.signal.addEventListener('abort', parentAbortListener, { once: true })
+    }
+
+    let hardTimeoutId: NodeJS.Timeout | null = null
+    let firstTokenTimeoutId: NodeJS.Timeout | null = null
+    let idleTimeoutId: NodeJS.Timeout | null = null
+
+    const clearTimers = () => {
+      if (hardTimeoutId) {
+        clearTimeout(hardTimeoutId)
+        hardTimeoutId = null
+      }
+      if (firstTokenTimeoutId) {
+        clearTimeout(firstTokenTimeoutId)
+        firstTokenTimeoutId = null
+      }
+      if (idleTimeoutId) {
+        clearTimeout(idleTimeoutId)
+        idleTimeoutId = null
+      }
+    }
+
+    const abortWith = (error: Error) => {
+      if (!requestAbortController.signal.aborted) {
+        requestAbortController.abort(error)
+      }
+    }
+
+    const resolveAbortError = (): Error => {
+      if (options.signal?.aborted) {
+        return createAbortError(options.stageLabel)
+      }
+      if (requestAbortController.signal.reason instanceof Error) {
+        return requestAbortController.signal.reason
+      }
+      return new Error(`[${options.stageLabel}] LLM 请求被中断`)
+    }
+
+    const resetIdleTimer = () => {
+      if (idleTimeoutId) {
+        clearTimeout(idleTimeoutId)
+      }
+      idleTimeoutId = setTimeout(() => {
+        abortWith(createLlmTimeoutError(`${options.stageLabel} idle-token`, this.llmTimeouts.idleTokenMs))
+      }, this.llmTimeouts.idleTokenMs)
+    }
+
+    hardTimeoutId = setTimeout(() => {
+      abortWith(createLlmTimeoutError(`${options.stageLabel} hard`, hardTimeoutMs))
+    }, hardTimeoutMs)
+
+    try {
+      let raw = ''
+      if (typeof this.llm.streamChat === 'function') {
+        firstTokenTimeoutId = setTimeout(() => {
+          abortWith(createLlmTimeoutError(`${options.stageLabel} first-token`, this.llmTimeouts.firstTokenMs))
+        }, this.llmTimeouts.firstTokenMs)
+
+        let hasToken = false
+        try {
+          const stream = this.llm.streamChat(options.messages, {
+            signal: requestAbortController.signal,
+            maxTokens: options.maxTokens,
+          })
+          for await (const chunk of stream) {
+            if (!hasToken) {
+              hasToken = true
+              if (firstTokenTimeoutId) {
+                clearTimeout(firstTokenTimeoutId)
+                firstTokenTimeoutId = null
+              }
+            }
+            resetIdleTimer()
+            raw += chunk
+          }
+        } catch (error) {
+          if (requestAbortController.signal.aborted) {
+            throw resolveAbortError()
+          }
+          throw error
+        }
+      } else {
+        try {
+          raw = await this.llm.chat(options.messages, {
+            signal: requestAbortController.signal,
+            maxTokens: options.maxTokens,
+          })
+        } catch (error) {
+          if (requestAbortController.signal.aborted) {
+            throw resolveAbortError()
+          }
+          throw error
+        }
+      }
+
+      if (raw.trim().length === 0) {
+        throw createEmptyLlmResponseError(options.stageLabel)
+      }
+
+      await this.recordLlmLatency(options.stage, Date.now() - startedAt)
+      return raw
+    } finally {
+      clearTimers()
+      if (options.signal && parentAbortListener) {
+        options.signal.removeEventListener('abort', parentAbortListener)
+      }
+    }
   }
 
   async ingestNote(
@@ -390,7 +777,7 @@ export class IngestPipeline {
     emit('start', `开始处理笔记 title="${note.title}" uuid=${note.uuid}`)
     emit(
       'start',
-      `contextWindowTokens=${limits.contextWindowTokens} inputBudgetChars≈${limits.inputBudgetChars} planningOutputMaxTokens=${limits.planningOutputMaxTokens} applyOutputMaxTokens=${limits.applyOutputMaxTokens}`,
+      `contextWindowTokens=${limits.contextWindowTokens} inputBudgetChars≈${limits.inputBudgetChars} planningOutputMaxTokens=${limits.planningOutputMaxTokens} applyOutputMaxTokens=${limits.applyOutputMaxTokens} firstTokenMs=${this.llmTimeouts.firstTokenMs} idleTokenMs=${this.llmTimeouts.idleTokenMs} planningHardMs=${this.llmTimeouts.planningHardMs} applyHardMs=${this.llmTimeouts.applyHardMs}`,
     )
 
     const contextStartedAt = Date.now()
@@ -480,20 +867,53 @@ export class IngestPipeline {
       'llm-plan',
       `调用 LLM planning，noteChars=${note.content.length} relatedContext=${relatedContentCount}`,
     )
-    const planningRaw = await withHeartbeat({
-      stage: 'llm-plan',
-      emit: emitProgress,
-      heartbeatMessage: `LLM planning 仍在进行`,
-      task: () =>
-        this.llm.chat(planningMessages, {
+    let plan: IngestPlanResponse | null = null
+    for (let attempt = 1; attempt <= PLANNING_JSON_RETRY_LIMIT; attempt += 1) {
+      let planningRaw = ''
+      try {
+        planningRaw = await withHeartbeat({
+          stage: 'llm-plan',
+          emit: emitProgress,
+          heartbeatMessage: `LLM planning 仍在进行`,
+          task: () =>
+            this.callLlmWithAdaptiveTimeout({
+              stage: 'planning',
+              stageLabel: `llm-plan attempt-${attempt}`,
+              messages: planningMessages,
+              signal,
+              maxTokens: limits.planningOutputMaxTokens,
+            }),
           signal,
-          maxTokens: limits.planningOutputMaxTokens,
-        }),
-      signal,
-    })
-    throwIfAborted(signal, 'llm-plan')
-    emit('llm-plan', `收到 planning 响应 rawChars=${planningRaw.length}，开始解析 JSON...`)
-    const plan = parseJsonResponse<IngestPlanResponse>(planningRaw, 'llm-plan')
+        })
+      } catch (error) {
+        if (attempt < PLANNING_JSON_RETRY_LIMIT && isRetriableLlmError(error)) {
+          emit('llm-plan', `调用异常（${String(error)}），准备重试...`)
+          continue
+        }
+        throw error
+      }
+      throwIfAborted(signal, 'llm-plan')
+      emit(
+        'llm-plan',
+        `收到 planning 响应 rawChars=${planningRaw.length}，开始解析 JSON（attempt ${attempt}/${PLANNING_JSON_RETRY_LIMIT}）...`,
+      )
+      try {
+        if (planningRaw.trim().length === 0) {
+          throw createEmptyLlmResponseError('llm-plan')
+        }
+        plan = parseJsonResponse<IngestPlanResponse>(planningRaw, 'llm-plan')
+        break
+      } catch (error) {
+        if (attempt < PLANNING_JSON_RETRY_LIMIT && isRetriableLlmError(error)) {
+          emit('llm-plan', `响应异常（${String(error)}），准备重试...`)
+          continue
+        }
+        throw error
+      }
+    }
+    if (!plan) {
+      throw new Error('[llm-plan] planning 执行失败，未返回可解析的 JSON')
+    }
     const plannedUpdates = plan.pagePlans.filter((page) => page.action === 'create' || page.action === 'update')
     const noChangeCount = plan.pagePlans.length - plannedUpdates.length
     emit(
@@ -505,16 +925,15 @@ export class IngestPipeline {
     if (plannedUpdates.length > 0) {
       const applyStartedAt = Date.now()
       const batches = chunkBySize(plannedUpdates, MAX_APPLY_BATCH_PAGES)
-      const aggregatedPages: IngestApplyResponse['pages'] = []
-      const batchSummaries: string[] = []
+      const applyBatchConcurrency = Math.min(DEFAULT_APPLY_BATCH_CONCURRENCY, batches.length)
       emit(
         'llm-apply',
-        `准备 apply 上下文，目标页面 ${plannedUpdates.length} 个，按 ${batches.length} 批执行（每批最多 ${MAX_APPLY_BATCH_PAGES} 页）...`,
+        `准备 apply 上下文，目标页面 ${plannedUpdates.length} 个，按 ${batches.length} 批执行（每批最多 ${MAX_APPLY_BATCH_PAGES} 页，并发 ${applyBatchConcurrency} 批）...`,
       )
 
       const applyNoteContent = truncateMiddle(note.content, limits.apply.maxNoteChars)
 
-      for (const [batchIndex, batchPlan] of batches.entries()) {
+      const batchResults = await mapWithConcurrency(batches, applyBatchConcurrency, async (batchPlan, batchIndex) => {
         throwIfAborted(signal, 'llm-apply')
         const batchTag = `[batch ${batchIndex + 1}/${batches.length}]`
         emit('llm-apply', `${batchTag} 准备上下文，目标页面 ${batchPlan.length} 个...`)
@@ -563,33 +982,51 @@ export class IngestPipeline {
         let parsedBatchResponse: IngestApplyResponse | null = null
         for (let attempt = 1; attempt <= APPLY_JSON_RETRY_LIMIT; attempt += 1) {
           throwIfAborted(signal, 'llm-apply')
-          const applyRaw = await withHeartbeat({
-            stage: 'llm-apply',
-            emit: emitProgress,
-            heartbeatMessage: `${batchTag} LLM apply 仍在进行`,
-            task: () =>
-              this.llm.chat(applyMessages, {
-                signal,
-                maxTokens: limits.applyOutputMaxTokens,
-              }),
-            signal,
-          })
+          let applyRaw = ''
+          try {
+            applyRaw = await withHeartbeat({
+              stage: 'llm-apply',
+              emit: emitProgress,
+              heartbeatMessage: `${batchTag} LLM apply 仍在进行`,
+              task: () =>
+                this.callLlmWithAdaptiveTimeout({
+                  stage: 'apply',
+                  stageLabel: `llm-apply ${batchTag} attempt-${attempt}`,
+                  messages: applyMessages,
+                  signal,
+                  maxTokens: limits.applyOutputMaxTokens,
+                }),
+              signal,
+            })
+          } catch (error) {
+            if (attempt < APPLY_JSON_RETRY_LIMIT && isRetriableLlmError(error)) {
+              emit(
+                'llm-apply',
+                `${batchTag} 调用异常（${String(error)}），准备重试...`,
+              )
+              continue
+            }
+            throw error
+          }
           throwIfAborted(signal, 'llm-apply')
           emit(
             'llm-apply',
             `${batchTag} 收到 apply 响应 rawChars=${applyRaw.length}，开始解析 JSON（attempt ${attempt}/${APPLY_JSON_RETRY_LIMIT}）...`,
           )
           try {
+            if (applyRaw.trim().length === 0) {
+              throw createEmptyLlmResponseError(`llm-apply ${batchTag} attempt-${attempt}`)
+            }
             parsedBatchResponse = parseJsonResponse<IngestApplyResponse>(
               applyRaw,
               `llm-apply ${batchTag} attempt-${attempt}`,
             )
             break
           } catch (error) {
-            if (attempt < APPLY_JSON_RETRY_LIMIT && isTruncatedJsonError(error)) {
+            if (attempt < APPLY_JSON_RETRY_LIMIT && isRetriableLlmError(error)) {
               emit(
                 'llm-apply',
-                `${batchTag} 响应疑似截断（${String(error)}），准备重试...`,
+                `${batchTag} 响应异常（${String(error)}），准备重试...`,
               )
               continue
             }
@@ -609,15 +1046,20 @@ export class IngestPipeline {
         if (droppedPages > 0) {
           emit('llm-apply', `${batchTag} 忽略 ${droppedPages} 个非本批 path 的页面输出`)
         }
-        aggregatedPages.push(...acceptedPages)
-        if (parsedBatchResponse.summary.trim()) {
-          batchSummaries.push(parsedBatchResponse.summary.trim())
-        }
         emit(
           'llm-apply',
           `${batchTag} apply 解析完成 acceptedPages=${acceptedPages.length}/${parsedBatchResponse.pages.length}`,
         )
-      }
+        return {
+          pages: acceptedPages,
+          summary: parsedBatchResponse.summary.trim(),
+        }
+      })
+
+      const aggregatedPages = batchResults.flatMap((batch) => batch.pages)
+      const batchSummaries = batchResults
+        .map((batch) => batch.summary)
+        .filter((summary) => Boolean(summary))
 
       applyResponse = {
         pages: aggregatedPages,

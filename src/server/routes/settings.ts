@@ -10,6 +10,9 @@ interface SettingsRouteDependencies {
 }
 
 const VALID_PROVIDERS: LLMConfig['provider'][] = ['openai', 'claude', 'ollama']
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
+const MIN_CONTEXT_WINDOW_TOKENS = 2_048
+const MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 
 export function createSettingsRoutes(deps: SettingsRouteDependencies): Hono {
   const app = new Hono()
@@ -54,6 +57,11 @@ function normalizeLLMConfig(
     return { ok: false, error: 'Model is required' }
   }
 
+  const parsedContextWindowTokens = parseContextWindowTokens(value.contextWindowTokens)
+  if (!parsedContextWindowTokens.ok) {
+    return { ok: false, error: parsedContextWindowTokens.error }
+  }
+
   return {
     ok: true,
     value: {
@@ -61,6 +69,30 @@ function normalizeLLMConfig(
       model: value.model?.trim() ?? '',
       apiKey: value.apiKey ?? '',
       baseUrl: value.baseUrl?.trim() || getDefaultBaseUrl(value.provider),
+      contextWindowTokens: parsedContextWindowTokens.value,
     },
   }
+}
+
+function parseContextWindowTokens(
+  value: unknown,
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (value === undefined || value === null || value === '') {
+    return { ok: true, value: DEFAULT_CONTEXT_WINDOW_TOKENS }
+  }
+
+  const parsed = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, error: 'contextWindowTokens must be a number' }
+  }
+
+  const normalized = Math.trunc(parsed)
+  if (normalized < MIN_CONTEXT_WINDOW_TOKENS || normalized > MAX_CONTEXT_WINDOW_TOKENS) {
+    return {
+      ok: false,
+      error: `contextWindowTokens must be between ${MIN_CONTEXT_WINDOW_TOKENS} and ${MAX_CONTEXT_WINDOW_TOKENS}`,
+    }
+  }
+
+  return { ok: true, value: normalized }
 }

@@ -22,6 +22,35 @@ const sampleNote: QuiverNote = {
   content: '增加了深蹲训练，每周两次。',
 }
 
+async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      resolve()
+    }, ms)
+
+    const onAbort = () => {
+      cleanup()
+      reject(new Error('aborted'))
+    }
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      if (signal) {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }
+
+    if (signal?.aborted) {
+      cleanup()
+      reject(new Error('aborted'))
+      return
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 class QueueLLM implements LLMProvider {
   public readonly calls: Message[][] = []
   public readonly callOptions: Array<LLMOptions | undefined> = []
@@ -301,6 +330,117 @@ describe('IngestPipeline plan/apply flow', () => {
     ])
   })
 
+  it('runs apply batches in parallel with default concurrency', async () => {
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-2.md'), '# 健身2\n\n旧内容\n')
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-3.md'), '# 健身3\n\n旧内容\n')
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-4.md'), '# 健身4\n\n旧内容\n')
+
+    class ConcurrencyProbeLLM implements LLMProvider {
+      public applyInFlight = 0
+      public maxApplyInFlight = 0
+      public readonly calls: Message[][] = []
+
+      async chat(messages: Message[]): Promise<string> {
+        this.calls.push(messages)
+        const systemPrompt = messages[0]?.content ?? ''
+        const isPlanning = systemPrompt.includes('ingest planning')
+        if (isPlanning) {
+          return JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/fitness.md',
+                action: 'update',
+                title: '健身',
+                summary: '更新 1',
+                reason: '并行测试',
+              },
+              {
+                path: 'topics/fitness-2.md',
+                action: 'update',
+                title: '健身 2',
+                summary: '更新 2',
+                reason: '并行测试',
+              },
+              {
+                path: 'topics/fitness-3.md',
+                action: 'update',
+                title: '健身 3',
+                summary: '更新 3',
+                reason: '并行测试',
+              },
+              {
+                path: 'topics/fitness-4.md',
+                action: 'update',
+                title: '健身 4',
+                summary: '更新 4',
+                reason: '并行测试',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: '计划并行更新',
+          })
+        }
+
+        this.applyInFlight += 1
+        this.maxApplyInFlight = Math.max(this.maxApplyInFlight, this.applyInFlight)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        this.applyInFlight -= 1
+
+        if (systemPrompt.includes('topics/fitness-4.md')) {
+          return JSON.stringify({
+            pages: [
+              {
+                path: 'topics/fitness-4.md',
+                action: 'update',
+                content: '# 健身4\n\n并行批次\n',
+              },
+            ],
+            summary: '批次 B',
+          })
+        }
+
+        return JSON.stringify({
+          pages: [
+            {
+              path: 'topics/fitness.md',
+              action: 'update',
+              content: '# 健身\n\n并行批次\n',
+            },
+            {
+              path: 'topics/fitness-2.md',
+              action: 'update',
+              content: '# 健身2\n\n并行批次\n',
+            },
+            {
+              path: 'topics/fitness-3.md',
+              action: 'update',
+              content: '# 健身3\n\n并行批次\n',
+            },
+          ],
+          summary: '批次 A',
+        })
+      }
+    }
+
+    const llm = new ConcurrencyProbeLLM()
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual([
+      'topics/fitness.md',
+      'topics/fitness-2.md',
+      'topics/fitness-3.md',
+      'topics/fitness-4.md',
+    ])
+    expect(llm.calls).toHaveLength(3)
+    expect(llm.maxApplyInFlight).toBeGreaterThanOrEqual(2)
+  })
+
   it('retries apply once when JSON is truncated and sends explicit maxTokens', async () => {
     const llm = new QueueLLM([
       JSON.stringify({
@@ -342,5 +482,133 @@ describe('IngestPipeline plan/apply flow', () => {
     expect((llm.callOptions[0]?.maxTokens ?? 0)).toBeGreaterThan(4096)
     expect((llm.callOptions[1]?.maxTokens ?? 0)).toBeGreaterThan(4096)
     expect((llm.callOptions[2]?.maxTokens ?? 0)).toBeGreaterThan(4096)
+  })
+
+  it('retries planning when streaming first token exceeds timeout', async () => {
+    class StreamOnlyLLM implements LLMProvider {
+      public planningAttempts = 0
+      public applyAttempts = 0
+
+      async chat(): Promise<string> {
+        throw new Error('chat fallback should not be used')
+      }
+
+      async *streamChat(messages: Message[], options?: LLMOptions): AsyncIterable<string> {
+        const systemPrompt = messages[0]?.content ?? ''
+        if (systemPrompt.includes('ingest planning')) {
+          this.planningAttempts += 1
+          if (this.planningAttempts === 1) {
+            await waitWithAbort(80, options?.signal)
+            yield JSON.stringify({
+              pagePlans: [],
+              contradictionsDetected: [],
+              summary: 'should timeout before this payload',
+            })
+            return
+          }
+
+          yield JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/fitness.md',
+                action: 'update',
+                title: '健身',
+                summary: '超时后重试成功',
+                reason: '首 token 超时重试',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: 'planning retry ok',
+          })
+          return
+        }
+
+        this.applyAttempts += 1
+        yield JSON.stringify({
+          pages: [
+            {
+              path: 'topics/fitness.md',
+              action: 'update',
+              content: '# 健身\n\nstream retry success\n',
+            },
+          ],
+          summary: 'apply ok',
+        })
+      }
+    }
+
+    const llm = new StreamOnlyLLM()
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(
+      store,
+      search,
+      state,
+      llm,
+      'schema',
+      {
+        contextWindowTokens: 2048,
+        llmTimeouts: {
+          firstTokenMs: 20,
+          idleTokenMs: 80,
+          planningHardMs: 200,
+          applyHardMs: 200,
+        },
+      },
+    )
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/fitness.md'])
+    expect(llm.planningAttempts).toBeGreaterThanOrEqual(2)
+    expect(llm.applyAttempts).toBe(1)
+  })
+
+  it('persists llm latency stats with p95 after ingest', async () => {
+    const llm = new QueueLLM([
+      JSON.stringify({
+        pagePlans: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            title: '健身',
+            summary: '用于统计测试',
+            reason: '统计',
+          },
+        ],
+        contradictionsDetected: [],
+        summary: 'planning',
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            content: '# 健身\n\nstats\n',
+          },
+        ],
+        summary: 'apply',
+      }),
+    ])
+
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    await pipeline.ingestNote(sampleNote)
+
+    const rawStats = await store.readArtifact('runtime/ingest-llm-latency.json')
+    expect(rawStats).not.toBeNull()
+    const stats = JSON.parse(rawStats ?? '{}') as {
+      stages?: Record<string, { count?: number; p95Ms?: number }>
+    }
+    expect((stats.stages?.planning?.count ?? 0)).toBeGreaterThan(0)
+    expect((stats.stages?.planning?.p95Ms ?? 0)).toBeGreaterThan(0)
+    expect((stats.stages?.apply?.count ?? 0)).toBeGreaterThan(0)
+    expect((stats.stages?.apply?.p95Ms ?? 0)).toBeGreaterThan(0)
   })
 })

@@ -8,6 +8,7 @@ import { TaskQueue } from '../queue'
 import { scanExternalDir } from '../sources/external'
 import { scanQuiverLibrary } from '../sources/quiver'
 import { diffSources, SourcesState } from '../sources-state'
+import type { LLMConfig } from '../llm/types'
 
 function formatDuration(durationMs: number): string {
   if (durationMs < 1000) {
@@ -67,6 +68,7 @@ export function createIngestRoutes(
   getLLM: () => Promise<LLMProvider>,
   queue: TaskQueue,
   schema: string,
+  getLLMConfig?: () => Promise<LLMConfig>,
 ): Hono {
   const app = new Hono()
 
@@ -135,7 +137,10 @@ export function createIngestRoutes(
 
       emit('[ingest/task] 初始化 LLM provider...')
       const llmStartedAt = Date.now()
-      const pipeline = new IngestPipeline(store, search, state, await getLLM(), schema)
+      const [provider, llmConfig] = await Promise.all([getLLM(), getLLMConfig ? getLLMConfig() : Promise.resolve(undefined)])
+      const pipeline = new IngestPipeline(store, search, state, provider, schema, {
+        contextWindowTokens: llmConfig?.contextWindowTokens,
+      })
       emit(`[ingest/task] LLM provider 初始化完成，耗时=${formatDuration(Date.now() - llmStartedAt)}`)
       control.throwIfCancelled()
 

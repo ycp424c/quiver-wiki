@@ -25,6 +25,7 @@ describe('saveLLMConfig', () => {
             model: 'gpt-4o',
             apiKey: 'old-key',
             baseUrl: 'https://api.openai.com/v1',
+            contextWindowTokens: 32768,
           },
           quiverPath: '../Quiver.qvlibrary',
           wikiPath: './wiki',
@@ -42,10 +43,11 @@ describe('saveLLMConfig', () => {
       model: 'llama3.2',
       apiKey: '',
       baseUrl: 'http://localhost:11434',
+      contextWindowTokens: 65536,
     })
 
     const raw = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8')) as {
-      llm: { provider: string; model: string; apiKey?: string; baseUrl?: string }
+      llm: { provider: string; model: string; apiKey?: string; baseUrl?: string; contextWindowTokens?: number }
       quiverPath: string
       wikiPath: string
       externalPath: string
@@ -57,6 +59,7 @@ describe('saveLLMConfig', () => {
       model: 'llama3.2',
       apiKey: '',
       baseUrl: 'http://localhost:11434',
+      contextWindowTokens: 65536,
     })
     expect(raw.quiverPath).toBe('../Quiver.qvlibrary')
     expect(raw.wikiPath).toBe('./wiki')
@@ -77,6 +80,7 @@ describe('loadLLMConfig', () => {
             model: 'claude-sonnet-4-20250514',
             apiKey: 'test-key',
             baseUrl: 'https://api.anthropic.com',
+            contextWindowTokens: 200000,
           },
           quiverPath: '../Quiver.qvlibrary',
           wikiPath: './wiki',
@@ -94,6 +98,7 @@ describe('loadLLMConfig', () => {
       model: 'claude-sonnet-4-20250514',
       apiKey: 'test-key',
       baseUrl: 'https://api.anthropic.com',
+      contextWindowTokens: 200000,
     })
   })
 })
