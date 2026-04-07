@@ -9,6 +9,37 @@ import { scanExternalDir } from '../sources/external'
 import { scanQuiverLibrary } from '../sources/quiver'
 import { diffSources, SourcesState } from '../sources-state'
 
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${durationMs}ms`
+  }
+  if (durationMs < 60_000) {
+    return `${(durationMs / 1000).toFixed(1)}s`
+  }
+  const minutes = Math.floor(durationMs / 60_000)
+  const seconds = Math.round((durationMs % 60_000) / 1000)
+  return `${minutes}m${seconds}s`
+}
+
+async function withHeartbeat<T>(options: {
+  emit: (message: string) => void
+  heartbeatMessage: string
+  task: () => Promise<T>
+  intervalMs?: number
+}): Promise<T> {
+  const startedAt = Date.now()
+  const intervalMs = options.intervalMs ?? 10_000
+  const timer = setInterval(() => {
+    options.emit(`${options.heartbeatMessage}（已耗时 ${formatDuration(Date.now() - startedAt)}）`)
+  }, intervalMs)
+
+  try {
+    return await options.task()
+  } finally {
+    clearInterval(timer)
+  }
+}
+
 export function createIngestRoutes(
   config: AppConfig,
   store: WikiStore,
@@ -47,11 +78,22 @@ export function createIngestRoutes(
     const forceUuids = body.forceUuids ?? []
 
     queue.enqueue('ingest', async (emit) => {
+      const ingestStartedAt = Date.now()
+      emit('[ingest/task] 接收到 ingest 任务，开始扫描 Quiver 目录...')
+
       let notes
+      const scanStartedAt = Date.now()
       try {
-        notes = await scanQuiverLibrary(config.quiverPath)
+        notes = await withHeartbeat({
+          emit,
+          heartbeatMessage: '[ingest/task] Quiver 扫描仍在进行...',
+          task: () => scanQuiverLibrary(config.quiverPath),
+        })
+        emit(
+          `[ingest/task] Quiver 扫描完成 notes=${notes.length} 耗时=${formatDuration(Date.now() - scanStartedAt)}`,
+        )
       } catch (error) {
-        emit(`无法扫描 Quiver 目录: ${String(error)}`)
+        emit(`[ingest/task] 无法扫描 Quiver 目录: ${String(error)}`)
         return
       }
 
@@ -61,22 +103,47 @@ export function createIngestRoutes(
         (note) => forceUuids.includes(note.uuid) && !queuedNotes.some((queued) => queued.uuid === note.uuid),
       )
       const toIngest = [...queuedNotes, ...forcedNotes]
-      const pipeline = new IngestPipeline(store, search, state, await getLLM(), schema)
+      emit(
+        `[ingest/task] diff 结果 added=${diff.added.length} modified=${diff.modified.length} unchanged=${diff.unchanged.length} force=${forcedNotes.length} queued=${toIngest.length}`,
+      )
 
-      emit(`开始摄入 ${toIngest.length} 篇笔记`)
+      emit('[ingest/task] 初始化 LLM provider...')
+      const llmStartedAt = Date.now()
+      const pipeline = new IngestPipeline(store, search, state, await getLLM(), schema)
+      emit(`[ingest/task] LLM provider 初始化完成，耗时=${formatDuration(Date.now() - llmStartedAt)}`)
+
+      emit(`[ingest/task] 开始摄入 ${toIngest.length} 篇笔记`)
 
       for (const [index, note] of toIngest.entries()) {
-        emit(`[${index + 1}/${toIngest.length}] 正在摄入: ${note.title}`)
+        const notePrefix = `[${index + 1}/${toIngest.length}]`
+        const noteStartedAt = Date.now()
+        emit(`${notePrefix} 开始摄入: ${note.title} (${note.uuid})`)
         try {
-          const result = await pipeline.ingestNote(note)
-          emit(`[${index + 1}/${toIngest.length}] 完成: ${result.summary}`)
+          const result = await withHeartbeat({
+            emit: (message) => emit(`${notePrefix} ${message}`),
+            heartbeatMessage: '[ingest/note] 当前笔记仍在处理...',
+            task: () => pipeline.ingestNote(note, (message) => emit(`${notePrefix} ${message}`)),
+            intervalMs: 15_000,
+          })
+          emit(
+            `${notePrefix} 完成: ${result.summary} | pagesAffected=${result.pagesAffected.length} 耗时=${formatDuration(Date.now() - noteStartedAt)}`,
+          )
         } catch (error) {
-          emit(`[${index + 1}/${toIngest.length}] 失败: ${note.title} — ${String(error)}`)
+          emit(
+            `${notePrefix} 失败: ${note.title} — ${String(error)} | 耗时=${formatDuration(Date.now() - noteStartedAt)}`,
+          )
         }
       }
 
-      await state.save()
-      emit(`摄入完成，共处理 ${toIngest.length} 篇笔记`)
+      const stateSaveStartedAt = Date.now()
+      emit('[ingest/task] 开始落盘 sources-state.json...')
+      await withHeartbeat({
+        emit,
+        heartbeatMessage: '[ingest/task] 正在落盘 sources-state.json...',
+        task: () => state.save(),
+      })
+      emit(`[ingest/task] sources-state.json 落盘完成，耗时=${formatDuration(Date.now() - stateSaveStartedAt)}`)
+      emit(`[ingest/task] 摄入完成，共处理 ${toIngest.length} 篇笔记，总耗时=${formatDuration(Date.now() - ingestStartedAt)}`)
     })
 
     return context.json({ status: 'queued' })

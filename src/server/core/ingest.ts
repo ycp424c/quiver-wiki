@@ -39,12 +39,55 @@ export interface IngestResult {
   summary: string
 }
 
-function parseJsonResponse<T>(rawResponse: string): T {
+type IngestProgressEmitter = (message: string) => void
+
+const NOOP_PROGRESS_EMITTER: IngestProgressEmitter = () => {}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${durationMs}ms`
+  }
+  if (durationMs < 60_000) {
+    return `${(durationMs / 1000).toFixed(1)}s`
+  }
+  const minutes = Math.floor(durationMs / 60_000)
+  const seconds = Math.round((durationMs % 60_000) / 1000)
+  return `${minutes}m${seconds}s`
+}
+
+async function withHeartbeat<T>(options: {
+  stage: string
+  emit: IngestProgressEmitter
+  heartbeatMessage: string
+  task: () => Promise<T>
+  intervalMs?: number
+}): Promise<T> {
+  const startedAt = Date.now()
+  const intervalMs = options.intervalMs ?? 10_000
+  const timer = setInterval(() => {
+    options.emit(
+      `[ingest/${options.stage}] ${options.heartbeatMessage}（已耗时 ${formatDuration(Date.now() - startedAt)}）`,
+    )
+  }, intervalMs)
+
+  try {
+    return await options.task()
+  } finally {
+    clearInterval(timer)
+  }
+}
+
+function parseJsonResponse<T>(rawResponse: string, stage: string): T {
   let json = rawResponse.trim()
   if (json.startsWith('```')) {
     json = json.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '')
   }
-  return JSON.parse(json) as T
+  try {
+    return JSON.parse(json) as T
+  } catch (error) {
+    const preview = json.replace(/\s+/g, ' ').slice(0, 240)
+    throw new Error(`[${stage}] LLM 返回 JSON 解析失败: ${String(error)} | 响应预览: ${preview}`)
+  }
 }
 
 export class IngestPipeline {
@@ -56,16 +99,38 @@ export class IngestPipeline {
     private readonly schema: string,
   ) {}
 
-  async ingestNote(note: QuiverNote): Promise<IngestResult> {
-    const existingPages = await this.store.readAllPages()
-    const existingIndex = (await this.store.readIndex()) ?? ''
-    const recentLogEntries = await this.store.readRecentLogEntries(8)
+  async ingestNote(note: QuiverNote, emitProgress: IngestProgressEmitter = NOOP_PROGRESS_EMITTER): Promise<IngestResult> {
+    const ingestStartedAt = Date.now()
+    const emit = (stage: string, message: string) => emitProgress(`[ingest/${stage}] ${message}`)
+
+    emit('start', `开始处理笔记 title="${note.title}" uuid=${note.uuid}`)
+
+    const contextStartedAt = Date.now()
+    emit('context', '读取现有 Wiki 页面、index 和最近日志...')
+    const [existingPages, existingIndexMaybe, recentLogEntries] = await Promise.all([
+      this.store.readAllPages(),
+      this.store.readIndex(),
+      this.store.readRecentLogEntries(8),
+    ])
+    const existingIndex = existingIndexMaybe ?? ''
+    emit(
+      'context',
+      `读取完成 pages=${existingPages.length} recentLogs=${recentLogEntries.length} indexChars=${existingIndex.length} 耗时=${formatDuration(Date.now() - contextStartedAt)}`,
+    )
+
+    const relatedStartedAt = Date.now()
     const relatedResults = this.search.query(`${note.title} ${note.content.slice(0, 120)}`, 5)
+    emit('search', `检索相关页面候选 ${relatedResults.length} 条，加载全文...`)
     const relatedContent = await Promise.all(
       relatedResults.map(async (result) => {
         const content = await this.store.readPage(result.path)
         return content ? `--- ${result.path} ---\n${content}` : null
       }),
+    )
+    const relatedContentCount = relatedContent.filter(Boolean).length
+    emit(
+      'search',
+      `相关页面加载完成 usable=${relatedContentCount}/${relatedResults.length} 耗时=${formatDuration(Date.now() - relatedStartedAt)}`,
     )
 
     const planningMessages: Message[] = [
@@ -95,11 +160,30 @@ export class IngestPipeline {
       },
     ]
 
-    const plan = parseJsonResponse<IngestPlanResponse>(await this.llm.chat(planningMessages))
+    const planningStartedAt = Date.now()
+    emit(
+      'llm-plan',
+      `调用 LLM planning，noteChars=${note.content.length} relatedContext=${relatedContentCount}`,
+    )
+    const planningRaw = await withHeartbeat({
+      stage: 'llm-plan',
+      emit: emitProgress,
+      heartbeatMessage: `LLM planning 仍在进行`,
+      task: () => this.llm.chat(planningMessages),
+    })
+    emit('llm-plan', `收到 planning 响应 rawChars=${planningRaw.length}，开始解析 JSON...`)
+    const plan = parseJsonResponse<IngestPlanResponse>(planningRaw, 'llm-plan')
     const plannedUpdates = plan.pagePlans.filter((page) => page.action === 'create' || page.action === 'update')
+    const noChangeCount = plan.pagePlans.length - plannedUpdates.length
+    emit(
+      'llm-plan',
+      `planning 解析完成 totalPlans=${plan.pagePlans.length} updateOrCreate=${plannedUpdates.length} noChange=${noChangeCount} contradictions=${plan.contradictionsDetected?.length ?? 0} 耗时=${formatDuration(Date.now() - planningStartedAt)}`,
+    )
 
     let applyResponse: IngestApplyResponse = { pages: [], summary: plan.summary }
     if (plannedUpdates.length > 0) {
+      const applyStartedAt = Date.now()
+      emit('llm-apply', `准备 apply 上下文，目标页面 ${plannedUpdates.length} 个...`)
       const fullContext = await Promise.all(
         plannedUpdates.map(async (page) => {
           const currentContent = await this.store.readPage(page.path)
@@ -108,6 +192,7 @@ export class IngestPipeline {
             : `--- ${page.path} ---\n<new page>`
         }),
       )
+      emit('llm-apply', `上下文准备完成，开始调用 LLM apply...`)
 
       const applyMessages: Message[] = [
         {
@@ -126,45 +211,81 @@ export class IngestPipeline {
         },
       ]
 
-      applyResponse = parseJsonResponse<IngestApplyResponse>(await this.llm.chat(applyMessages))
+      const applyRaw = await withHeartbeat({
+        stage: 'llm-apply',
+        emit: emitProgress,
+        heartbeatMessage: `LLM apply 仍在进行`,
+        task: () => this.llm.chat(applyMessages),
+      })
+      emit('llm-apply', `收到 apply 响应 rawChars=${applyRaw.length}，开始解析 JSON...`)
+      applyResponse = parseJsonResponse<IngestApplyResponse>(applyRaw, 'llm-apply')
+      emit(
+        'llm-apply',
+        `apply 解析完成 pages=${applyResponse.pages.length} 耗时=${formatDuration(Date.now() - applyStartedAt)}`,
+      )
+    } else {
+      emit('llm-apply', 'planning 未要求 create/update，跳过 apply。')
     }
 
     const pagesAffected: string[] = []
     const pagesCreated: string[] = []
     const pagesUpdated: string[] = []
 
-    for (const page of applyResponse.pages) {
+    const writeStartedAt = Date.now()
+    emit('write', `开始写入阶段，候选页面 ${applyResponse.pages.length} 个`)
+    for (const [index, page] of applyResponse.pages.entries()) {
       const currentContent = await this.store.readPage(page.path)
       if (currentContent === page.content) {
+        emit('write', `[${index + 1}/${applyResponse.pages.length}] ${page.path} 内容无变化，跳过`)
         continue
       }
       await this.store.writePage(page.path, page.content)
       pagesAffected.push(page.path)
       if (currentContent === null) {
         pagesCreated.push(page.path)
+        emit('write', `[${index + 1}/${applyResponse.pages.length}] 已写入 ${page.path} (create)`)
       } else {
         pagesUpdated.push(page.path)
+        emit('write', `[${index + 1}/${applyResponse.pages.length}] 已写入 ${page.path} (update)`)
       }
     }
+    emit(
+      'write',
+      `写入阶段完成 affected=${pagesAffected.length} created=${pagesCreated.length} updated=${pagesUpdated.length} 耗时=${formatDuration(Date.now() - writeStartedAt)}`,
+    )
 
     if (plan.indexSections && plan.indexSections.length > 0) {
+      emit('index', `根据 planning 输出重写 index，sections=${plan.indexSections.length}`)
       await this.store.rewriteIndex(plan.indexSections)
+      emit('index', 'index 重写完成')
     } else if (pagesAffected.length > 0) {
+      emit('index', '未提供 indexSections，按现有页面自动同步 index...')
       await this.store.syncIndexFromPages()
+      emit('index', 'index 自动同步完成')
+    } else {
+      emit('index', '本次无页面变化，跳过 index 更新')
     }
 
+    emit('log', '写入结构化 ingest 日志到 log.md...')
     await this.store.appendStructuredLog('ingest', note.title, [
       `source: ${note.uuid}`,
       `pages: ${pagesAffected.join(', ') || 'none'}`,
       `summary: ${applyResponse.summary}`,
     ])
+    emit('log', '结构化日志写入完成')
 
     this.state.markIngested('quiver', note.uuid, {
       updatedAt: note.updatedAt,
       contentHash: createHash('sha256').update(note.content).digest('hex'),
     })
+    emit('state', 'sources-state 内存标记已更新')
 
-    this.search.rebuild(await this.store.readAllPages())
+    const rebuildStartedAt = Date.now()
+    emit('search', '开始重建搜索索引...')
+    const allPages = await this.store.readAllPages()
+    this.search.rebuild(allPages)
+    emit('search', `搜索索引重建完成 pages=${allPages.length} 耗时=${formatDuration(Date.now() - rebuildStartedAt)}`)
+    emit('done', `笔记处理完成，总耗时=${formatDuration(Date.now() - ingestStartedAt)}`)
 
     return {
       noteUuid: note.uuid,
