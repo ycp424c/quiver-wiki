@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { LLMProvider, Message } from '../../src/server/llm/types'
+import type { LLMOptions, LLMProvider, Message } from '../../src/server/llm/types'
 import type { QuiverNote } from '../../src/server/sources/quiver'
 import { IngestPipeline } from '../../src/server/core/ingest'
 import { WikiSearch } from '../../src/server/core/search'
@@ -24,11 +24,13 @@ const sampleNote: QuiverNote = {
 
 class QueueLLM implements LLMProvider {
   public readonly calls: Message[][] = []
+  public readonly callOptions: Array<LLMOptions | undefined> = []
 
   constructor(private readonly responses: string[]) {}
 
-  async chat(messages: Message[]): Promise<string> {
+  async chat(messages: Message[], options?: LLMOptions): Promise<string> {
     this.calls.push(messages)
+    this.callOptions.push(options)
     const response = this.responses.shift()
     if (!response) {
       throw new Error('No mock response left')
@@ -138,5 +140,207 @@ describe('IngestPipeline plan/apply flow', () => {
     expect(result.pagesCreated).toEqual([])
     expect(result.contradictionsDetected).toEqual(['新笔记与旧页面对力量训练频率的描述仍需确认'])
     await expect(store.readPage('topics/fitness.md')).resolves.toBe(existingContent)
+  })
+
+  it('truncates oversized planning/apply contexts under budget', async () => {
+    const longIndex = `# Wiki Index\n\n${Array.from({ length: 800 }, (_, i) => `- [P${i}](topics/p${i}.md)`).join('\n')}\n`
+    const longPageBody = `# 长页面\n\n${'这是一段很长的上下文。'.repeat(1500)}`
+    await fs.writeFile(path.join(WIKI_DIR, 'index.md'), longIndex)
+    await fs.writeFile(path.join(WIKI_DIR, 'topics/fitness.md'), longPageBody)
+
+    for (let i = 0; i < 300; i += 1) {
+      await fs.writeFile(path.join(WIKI_DIR, 'topics', `p${i}.md`), `# P${i}\n\n${'内容'.repeat(120)}`)
+    }
+
+    const hugeNote: QuiverNote = {
+      ...sampleNote,
+      uuid: 'huge-note',
+      title: '超长健身补充',
+      content: `# 超长笔记\n\n${'深蹲与跑步细节。'.repeat(3000)}`,
+    }
+
+    const llm = new QueueLLM([
+      JSON.stringify({
+        pagePlans: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            title: '健身',
+            summary: '压缩上下文后依然可更新',
+            reason: '测试预算截断行为',
+          },
+        ],
+        contradictionsDetected: [],
+        summary: '计划更新页面',
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            content: '# 健身\n\n已更新\n',
+          },
+        ],
+        summary: '更新完成',
+      }),
+    ])
+
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema', {
+      contextWindowTokens: 2048,
+    })
+
+    await pipeline.ingestNote(hugeNote)
+
+    expect(llm.calls).toHaveLength(2)
+    const planningSystem = llm.calls[0][0]?.content ?? ''
+    const planningUser = llm.calls[0][1]?.content ?? ''
+    const applySystem = llm.calls[1][0]?.content ?? ''
+    const applyUser = llm.calls[1][1]?.content ?? ''
+
+    expect(planningSystem).toContain('因上下文预算省略')
+    expect(planningSystem).toContain('[TRUNCATED]')
+    expect(planningUser).toContain('[TRUNCATED]')
+    expect(applySystem).toContain('[TRUNCATED]')
+    expect(applyUser).toContain('[TRUNCATED]')
+  })
+
+  it('splits apply stage into multiple batches when many pages are planned', async () => {
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-2.md'), '# 健身2\n\n旧内容\n')
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-3.md'), '# 健身3\n\n旧内容\n')
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'fitness-4.md'), '# 健身4\n\n旧内容\n')
+
+    const llm = new QueueLLM([
+      JSON.stringify({
+        pagePlans: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            title: '健身',
+            summary: '更新 1',
+            reason: '批次测试',
+          },
+          {
+            path: 'topics/fitness-2.md',
+            action: 'update',
+            title: '健身 2',
+            summary: '更新 2',
+            reason: '批次测试',
+          },
+          {
+            path: 'topics/fitness-3.md',
+            action: 'update',
+            title: '健身 3',
+            summary: '更新 3',
+            reason: '批次测试',
+          },
+          {
+            path: 'topics/fitness-4.md',
+            action: 'update',
+            title: '健身 4',
+            summary: '更新 4',
+            reason: '批次测试',
+          },
+        ],
+        contradictionsDetected: [],
+        summary: '需要分批更新',
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            content: '# 健身\n\n批次 1\n',
+          },
+          {
+            path: 'topics/fitness-2.md',
+            action: 'update',
+            content: '# 健身2\n\n批次 1\n',
+          },
+          {
+            path: 'topics/fitness-3.md',
+            action: 'update',
+            content: '# 健身3\n\n批次 1\n',
+          },
+        ],
+        summary: '第一批完成',
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness-4.md',
+            action: 'update',
+            content: '# 健身4\n\n批次 2\n',
+          },
+        ],
+        summary: '第二批完成',
+      }),
+    ])
+
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(llm.calls).toHaveLength(3)
+    expect(llm.calls[1][0]?.content).toContain('--- topics/fitness.md ---')
+    expect(llm.calls[1][0]?.content).toContain('--- topics/fitness-3.md ---')
+    expect(llm.calls[2][0]?.content).toContain('--- topics/fitness-4.md ---')
+    expect(llm.calls[2][0]?.content).not.toContain('--- topics/fitness.md ---')
+    expect(result.pagesUpdated).toEqual([
+      'topics/fitness.md',
+      'topics/fitness-2.md',
+      'topics/fitness-3.md',
+      'topics/fitness-4.md',
+    ])
+  })
+
+  it('retries apply once when JSON is truncated and sends explicit maxTokens', async () => {
+    const llm = new QueueLLM([
+      JSON.stringify({
+        pagePlans: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            title: '健身',
+            summary: '补充深蹲训练',
+            reason: '测试 JSON 截断重试',
+          },
+        ],
+        contradictionsDetected: [],
+        summary: '计划更新页面',
+      }),
+      '```json\n{"pages":[{"path":"topics/fitness.md","action":"update","content":"# 健身\\n\\n',
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            content: '# 健身\n\n重试成功\n',
+          },
+        ],
+        summary: '重试后完成',
+      }),
+    ])
+
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/fitness.md'])
+    expect(llm.calls).toHaveLength(3)
+    expect((llm.callOptions[0]?.maxTokens ?? 0)).toBeGreaterThan(4096)
+    expect((llm.callOptions[1]?.maxTokens ?? 0)).toBeGreaterThan(4096)
+    expect((llm.callOptions[2]?.maxTokens ?? 0)).toBeGreaterThan(4096)
   })
 })
