@@ -4,14 +4,20 @@ import { useSearchParams } from 'react-router-dom'
 
 function resolveWikiPath(name: string): string {
   const normalized = name.trim().replace(/ /g, '-').toLowerCase()
+  if (name.includes('/')) {
+    return `${name.replace(/^\//, '')}.md`.replace(/\.md\.md$/, '.md')
+  }
   return `topics/${normalized}.md`
 }
 
 export default function MarkdownView({ content }: { content: string }) {
   const [, setSearchParams] = useSearchParams()
-  const processedContent = content.replace(/\[\[([^\]]+)\]\]/g, (_match, name: string) => {
-    return `[${name}](wiki:${name})`
-  })
+  const processedContent = content
+    .replace(/\[\[([^\]]+)\]\]/g, (_match, name: string) => `[${name}](wiki:${name})`)
+    .replace(
+      /\[((?:topics|entities|analyses|comparisons)\/[^\]\s]+\.md)\](?!\()/g,
+      (_match, pagePath: string) => `[${pagePath}](wiki:${pagePath})`,
+    )
 
   return (
     <div className="space-y-4 leading-7 text-slate-700">

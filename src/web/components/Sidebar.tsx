@@ -18,8 +18,16 @@ export default function Sidebar() {
     () => pages.filter((page) => page.toLowerCase().includes(filter.toLowerCase())),
     [filter, pages],
   )
-  const topics = filteredPages.filter((page) => page.startsWith('topics/'))
-  const entities = filteredPages.filter((page) => page.startsWith('entities/'))
+  const sections = useMemo(() => {
+    const grouped = new Map<string, string[]>()
+    for (const page of filteredPages) {
+      const [section = 'other'] = page.split('/')
+      const bucket = grouped.get(section) ?? []
+      bucket.push(page)
+      grouped.set(section, bucket)
+    }
+    return Array.from(grouped.entries()).sort(([left], [right]) => left.localeCompare(right))
+  }, [filteredPages])
 
   return (
     <aside className="flex h-full w-72 flex-col border-r border-slate-200 bg-white/80 backdrop-blur">
@@ -33,18 +41,15 @@ export default function Sidebar() {
         />
       </div>
       <div className="flex-1 overflow-y-auto px-3 py-4">
-        <Section
-          title="主题"
-          pages={topics}
-          activePage={activePage}
-          onSelect={(page) => setSearchParams({ page })}
-        />
-        <Section
-          title="实体"
-          pages={entities}
-          activePage={activePage}
-          onSelect={(page) => setSearchParams({ page })}
-        />
+        {sections.map(([section, sectionPages]) => (
+          <Section
+            key={section}
+            title={toSectionLabel(section)}
+            pages={sectionPages}
+            activePage={activePage}
+            onSelect={(page) => setSearchParams({ page })}
+          />
+        ))}
       </div>
     </aside>
   )
@@ -70,7 +75,7 @@ function Section({
       <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-[0.24em] text-slate-400">{title}</h2>
       <div className="space-y-1">
         {pages.map((page) => {
-          const label = page.replace(/^(topics|entities)\//, '').replace(/\.md$/, '')
+          const label = page.split('/').slice(1).join('/').replace(/\.md$/, '')
           const active = activePage === page
           return (
             <button
@@ -88,4 +93,15 @@ function Section({
       </div>
     </section>
   )
+}
+
+function toSectionLabel(section: string): string {
+  const labels: Record<string, string> = {
+    topics: '主题',
+    entities: '实体',
+    analyses: '分析',
+    comparisons: '对比',
+  }
+
+  return labels[section] ?? section
 }

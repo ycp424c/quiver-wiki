@@ -10,18 +10,24 @@ export interface AppConfig {
   port: number
 }
 
-const CONFIG_PATH = path.resolve(process.cwd(), 'config.json')
+interface AppConfigFile {
+  llm: LLMConfig
+  quiverPath: string
+  wikiPath: string
+  externalPath: string
+  port?: number
+}
+
+function getConfigPath(): string {
+  return process.env.QUIVER_WIKI_CONFIG_PATH
+    ? path.resolve(process.env.QUIVER_WIKI_CONFIG_PATH)
+    : path.resolve(process.cwd(), 'config.json')
+}
+
 const SCHEMA_PATH = path.resolve(process.cwd(), 'schema.md')
 
 export async function loadConfig(): Promise<AppConfig> {
-  const raw = await fs.readFile(CONFIG_PATH, 'utf8')
-  const parsed = JSON.parse(raw) as {
-    llm: LLMConfig
-    quiverPath: string
-    wikiPath: string
-    externalPath: string
-    port?: number
-  }
+  const parsed = await loadConfigFile()
 
   return {
     llm: parsed.llm,
@@ -34,4 +40,26 @@ export async function loadConfig(): Promise<AppConfig> {
 
 export async function loadSchema(): Promise<string> {
   return fs.readFile(SCHEMA_PATH, 'utf8')
+}
+
+export async function loadLLMConfig(): Promise<LLMConfig> {
+  const parsed = await loadConfigFile()
+  return parsed.llm
+}
+
+export async function saveLLMConfig(llm: LLMConfig): Promise<void> {
+  const configPath = getConfigPath()
+  const parsed = await loadConfigFile()
+  const nextConfig: AppConfigFile = {
+    ...parsed,
+    llm,
+  }
+
+  await fs.mkdir(path.dirname(configPath), { recursive: true })
+  await fs.writeFile(configPath, JSON.stringify(nextConfig, null, 2))
+}
+
+async function loadConfigFile(): Promise<AppConfigFile> {
+  const raw = await fs.readFile(getConfigPath(), 'utf8')
+  return JSON.parse(raw) as AppConfigFile
 }

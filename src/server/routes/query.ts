@@ -7,7 +7,7 @@ import type { LLMProvider } from '../llm/types'
 export function createQueryRoutes(
   store: WikiStore,
   search: WikiSearch,
-  llm: LLMProvider,
+  getLLM: () => Promise<LLMProvider>,
   schema: string,
 ): Hono {
   const app = new Hono()
@@ -19,8 +19,12 @@ export function createQueryRoutes(
       return context.json({ error: 'question is required' }, 400)
     }
 
-    const pipeline = new QueryPipeline(store, search, llm, schema)
-    return context.json(await pipeline.query(question))
+    try {
+      const pipeline = new QueryPipeline(store, search, await getLLM(), schema)
+      return context.json(await pipeline.query(question))
+    } catch (error) {
+      return context.json({ error: String(error) }, 502)
+    }
   })
 
   return app

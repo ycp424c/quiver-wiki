@@ -6,6 +6,9 @@ export interface LintIssue {
   description: string
   pages: string[]
   suggestedFix?: string
+  detectionMethod?: 'rule-based' | 'llm-review'
+  confidence?: number
+  suggestedFollowup?: string
 }
 
 export interface LintReport {
@@ -32,51 +35,110 @@ export class LintPipeline {
   async run(): Promise<LintReport> {
     const pages = await this.store.readAllPages()
     const index = (await this.store.readIndex()) ?? ''
+    const recentLogs = await this.store.readRecentLogEntries(10)
     const orphanIssues = pages
       .filter((page) => !index.includes(page.path))
       .map<LintIssue>((page) => ({
         type: 'orphan',
         description: `页面 ${page.path} 未被 index.md 引用`,
         pages: [page.path],
+        detectionMethod: 'rule-based',
+        confidence: 1,
       }))
+    const existingPaths = new Set(pages.map((page) => page.path))
+    const missingLinkIssues: LintIssue[] = []
+    for (const page of pages) {
+      const links = Array.from(page.content.matchAll(/\[\[([^\]]+)\]\]/g)).map((match) => match[1])
+      for (const link of links) {
+        if (this.resolveWikiLink(link, existingPaths)) {
+          continue
+        }
+        missingLinkIssues.push({
+          type: 'missing-link',
+          description: `页面 ${page.path} 引用了不存在的 Wiki 页面 [[${link}]]`,
+          pages: [page.path],
+          detectionMethod: 'rule-based',
+          confidence: 1,
+        })
+      }
+    }
 
-    const llmIssues: LintIssue[] = []
-    const batchSize = 10
+    const summaries = pages.map((page) => ({
+      path: page.path,
+      summary: page.content.slice(0, 160).replace(/\s+/g, ' '),
+    }))
 
-    for (let indexOffset = 0; indexOffset < pages.length; indexOffset += batchSize) {
-      const batch = pages.slice(indexOffset, indexOffset + batchSize)
-      const messages: Message[] = [
+    let llmIssues: LintIssue[] = []
+    try {
+      const reviewTargetMessages: Message[] = [
         {
           role: 'system',
           content: [
             this.schema,
-            '你是一个知识库质检助手。请检查矛盾、缺失引用和陈旧内容。',
-            '只返回 JSON 数组：[{"type":"contradiction|missing-link|stale","description":"描述","pages":["topics/x.md"],"suggestedFix":"建议"}]',
+            '你是一个知识库质检助手。请先基于目录、页面摘要和最近日志，找出值得深查的页面组。',
+            '只返回 JSON：{"reviewTargets":[{"pages":["topics/x.md","topics/y.md"],"reason":"为什么需要深查"}]}',
           ].join('\n\n'),
         },
         {
           role: 'user',
-          content: batch.map((page) => `--- ${page.path} ---\n${page.content}`).join('\n\n'),
+          content: [
+            `index.md:\n${index}`,
+            `页面摘要:\n${summaries.map((item) => `- ${item.path}: ${item.summary}`).join('\n')}`,
+            recentLogs.length > 0
+              ? `最近日志:\n${recentLogs
+                  .map((entry) => `- [${entry.timestamp}] ${entry.type} | ${entry.subject} :: ${entry.details.join(' ; ')}`)
+                  .join('\n')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
         },
       ]
 
-      try {
-        llmIssues.push(...parseJsonArray<LintIssue>(await this.llm.chat(messages)))
-      } catch {
-        // Ignore malformed batch output and keep report usable.
+      const reviewTargets = parseJsonResponse<{ reviewTargets: Array<{ pages: string[]; reason: string }> }>(
+        await this.llm.chat(reviewTargetMessages),
+      ).reviewTargets
+
+      for (const target of reviewTargets) {
+        const targetContent = await Promise.all(
+          target.pages.map(async (pagePath) => {
+            const content = await this.store.readPage(pagePath)
+            return content ? `--- ${pagePath} ---\n${content}` : null
+          }),
+        )
+
+        const detailMessages: Message[] = [
+          {
+            role: 'system',
+            content: [
+              this.schema,
+              '你是一个知识库质检助手。对指定页面做深度检查，发现矛盾、陈旧结论或缺失引用。',
+              '只返回 JSON 数组：[{"type":"contradiction|missing-link|stale","description":"描述","pages":["topics/x.md"],"suggestedFix":"建议","detectionMethod":"llm-review","confidence":0.9}]',
+            ].join('\n\n'),
+          },
+          {
+            role: 'user',
+            content: [`原因: ${target.reason}`, targetContent.filter(Boolean).join('\n\n')].join('\n\n'),
+          },
+        ]
+
+        llmIssues.push(...parseJsonArray<LintIssue>(await this.llm.chat(detailMessages)))
       }
+    } catch {
+      llmIssues = []
     }
 
     const report: LintReport = {
-      issues: [...orphanIssues, ...llmIssues],
+      issues: [...orphanIssues, ...missingLinkIssues, ...llmIssues],
       scannedPages: pages.length,
       timestamp: new Date().toISOString(),
     }
 
-    await this.store.appendLog(
-      'lint',
-      `质检完成，扫描 ${report.scannedPages} 页，发现 ${report.issues.length} 个问题`,
-    )
+    await this.store.appendStructuredLog('lint', 'Wiki health check', [
+      `pages: ${report.scannedPages}`,
+      `issues: ${report.issues.length}`,
+      `summary: 完成规则检查与 LLM 深查`,
+    ])
 
     return report
   }
@@ -107,6 +169,30 @@ export class LintPipeline {
       await this.store.writePage(pagePath, (await this.llm.chat(messages)).trim())
     }
 
-    await this.store.appendLog('lint-fix', `修复: ${issue.description} | 页面: ${issue.pages.join(', ')}`)
+    await this.store.syncIndexFromPages()
+
+    await this.store.appendStructuredLog('lint-fix', issue.description, [
+      `pages: ${issue.pages.join(', ')}`,
+      `summary: 已根据建议修复相关页面`,
+    ])
   }
+
+  private resolveWikiLink(link: string, existingPaths: Set<string>): string | null {
+    const normalized = link.trim().replace(/\s+/g, '-').toLowerCase()
+    const candidates = [
+      `topics/${normalized}.md`,
+      `entities/${normalized}.md`,
+      `analyses/${normalized}.md`,
+      `comparisons/${normalized}.md`,
+    ]
+    return candidates.find((candidate) => existingPaths.has(candidate)) ?? null
+  }
+}
+
+function parseJsonResponse<T>(rawResponse: string): T {
+  let json = rawResponse.trim()
+  if (json.startsWith('```')) {
+    json = json.replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '')
+  }
+  return JSON.parse(json) as T
 }

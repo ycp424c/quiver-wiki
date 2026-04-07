@@ -48,4 +48,53 @@ describe('WikiStore', () => {
     expect(log).toContain('[query]')
     expect(log).toContain('摄入了 3 篇笔记')
   })
+
+  it('writes and reads structured log entries', async () => {
+    const store = new WikiStore(WIKI_DIR)
+    await store.appendStructuredLog('ingest', '健身记录 2024', [
+      'source: NOTE-001',
+      'pages: topics/fitness.md',
+      'summary: 更新了年度健身总结',
+    ])
+
+    const recent = await store.readRecentLogEntries(1)
+    expect(recent).toHaveLength(1)
+    expect(recent[0].type).toBe('ingest')
+    expect(recent[0].subject).toBe('健身记录 2024')
+    expect(recent[0].details).toContain('source: NOTE-001')
+  })
+
+  it('rewrites index by sections', async () => {
+    const store = new WikiStore(WIKI_DIR)
+    await store.rewriteIndex([
+      {
+        title: 'Topics',
+        entries: [{ title: '健身', path: 'topics/fitness.md', summary: '运动与训练' }],
+      },
+      {
+        title: 'Analyses',
+        entries: [{ title: '健身对比', path: 'analyses/fitness-comparison.md', summary: '年度变化对比' }],
+      },
+    ])
+
+    const index = await store.readIndex()
+    expect(index).toContain('## Topics')
+    expect(index).toContain('- [健身](topics/fitness.md) — 运动与训练')
+    expect(index).toContain('## Analyses')
+    expect(index).toContain('- [健身对比](analyses/fitness-comparison.md) — 年度变化对比')
+  })
+
+  it('syncs index from current pages with derived sections', async () => {
+    const store = new WikiStore(WIKI_DIR)
+    await store.writePage('topics/fitness.md', '# 健身\n\n运动与训练。\n')
+    await store.writePage('analyses/fitness-summary.md', '# 健身总结\n\n2024 年训练重点。\n')
+
+    await store.syncIndexFromPages()
+
+    const index = await store.readIndex()
+    expect(index).toContain('## Topics')
+    expect(index).toContain('- [健身](topics/fitness.md) — 运动与训练。')
+    expect(index).toContain('## Analyses')
+    expect(index).toContain('- [健身总结](analyses/fitness-summary.md) — 2024 年训练重点。')
+  })
 })

@@ -14,7 +14,7 @@ export function createIngestRoutes(
   store: WikiStore,
   search: WikiSearch,
   state: SourcesState,
-  llm: LLMProvider,
+  getLLM: () => Promise<LLMProvider>,
   queue: TaskQueue,
   schema: string,
 ): Hono {
@@ -61,7 +61,7 @@ export function createIngestRoutes(
         (note) => forceUuids.includes(note.uuid) && !queuedNotes.some((queued) => queued.uuid === note.uuid),
       )
       const toIngest = [...queuedNotes, ...forcedNotes]
-      const pipeline = new IngestPipeline(store, search, state, llm, schema)
+      const pipeline = new IngestPipeline(store, search, state, await getLLM(), schema)
 
       emit(`开始摄入 ${toIngest.length} 篇笔记`)
 

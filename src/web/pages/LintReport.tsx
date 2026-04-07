@@ -6,6 +6,8 @@ interface LintIssue {
   description: string
   pages: string[]
   suggestedFix?: string
+  detectionMethod?: 'rule-based' | 'llm-review'
+  confidence?: number
 }
 
 interface Report {
@@ -118,6 +120,12 @@ export default function LintReport() {
                     </div>
                     {issue.suggestedFix ? (
                       <p className="mt-3 text-sm text-slate-500">建议修复：{issue.suggestedFix}</p>
+                    ) : null}
+                    {issue.detectionMethod ? (
+                      <p className="mt-2 text-xs text-slate-400">
+                        检测方式: {issue.detectionMethod}
+                        {typeof issue.confidence === 'number' ? ` · 置信度 ${issue.confidence}` : ''}
+                      </p>
                     ) : null}
                   </div>
                   {issue.suggestedFix ? (

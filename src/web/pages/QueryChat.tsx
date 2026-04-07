@@ -5,7 +5,9 @@ interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   references?: string[]
+  citations?: Array<{ pages: string[]; claim: string }>
   pagesUpdated?: string[]
+  pagesCreated?: string[]
 }
 
 export default function QueryChat() {
@@ -32,7 +34,13 @@ export default function QueryChat() {
       const data = (await response.json()) as {
         answer: string
         references?: string[]
+        citations?: Array<{ pages: string[]; claim: string }>
         pagesUpdated?: string[]
+        pagesCreated?: string[]
+        error?: string
+      }
+      if (!response.ok) {
+        throw new Error(data.error ?? '查询失败')
       }
 
       setMessages((current) => [
@@ -41,7 +49,9 @@ export default function QueryChat() {
           role: 'assistant',
           content: data.answer,
           references: data.references ?? [],
+          citations: data.citations ?? [],
           pagesUpdated: data.pagesUpdated ?? [],
+          pagesCreated: data.pagesCreated ?? [],
         },
       ])
     } catch (error) {
@@ -95,8 +105,21 @@ export default function QueryChat() {
                   </div>
                 ) : null}
 
+                {message.citations?.length ? (
+                  <div className="mt-3 space-y-1 text-xs text-slate-500">
+                    {message.citations.map((citation, index) => (
+                      <p key={`${citation.claim}-${index}`}>
+                        依据: {citation.claim} ({citation.pages.join(', ')})
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+
                 {message.pagesUpdated?.length ? (
                   <p className="mt-3 text-xs text-emerald-600">已更新 {message.pagesUpdated.length} 个 Wiki 页面</p>
+                ) : null}
+                {message.pagesCreated?.length ? (
+                  <p className="mt-2 text-xs text-emerald-600">已创建 {message.pagesCreated.length} 个派生页面</p>
                 ) : null}
               </div>
             </div>

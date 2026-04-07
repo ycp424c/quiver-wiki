@@ -8,7 +8,7 @@ import { TaskQueue } from '../queue'
 export function createLintRoutes(
   store: WikiStore,
   search: WikiSearch,
-  llm: LLMProvider,
+  getLLM: () => Promise<LLMProvider>,
   queue: TaskQueue,
   schema: string,
 ): Hono {
@@ -18,7 +18,7 @@ export function createLintRoutes(
   app.post('/run', async (context) => {
     queue.enqueue('lint', async (emit) => {
       emit('开始 Wiki 质检...')
-      const pipeline = new LintPipeline(store, llm, schema)
+      const pipeline = new LintPipeline(store, await getLLM(), schema)
       lastReport = await pipeline.run()
       emit(`质检完成，发现 ${lastReport.issues.length} 个问题`)
     })
@@ -37,7 +37,7 @@ export function createLintRoutes(
       return context.json({ error: 'Invalid issue index' }, 400)
     }
 
-    const pipeline = new LintPipeline(store, llm, schema)
+    const pipeline = new LintPipeline(store, await getLLM(), schema)
     await pipeline.fixIssue(lastReport.issues[issueIndex])
     search.rebuild(await store.readAllPages())
     return context.json({ status: 'fixed' })
