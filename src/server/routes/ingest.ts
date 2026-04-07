@@ -125,6 +125,16 @@ export function createIngestRoutes(
             task: () => pipeline.ingestNote(note, (message) => emit(`${notePrefix} ${message}`)),
             intervalMs: 15_000,
           })
+          const realtimeStateSaveStartedAt = Date.now()
+          emit(`${notePrefix} [ingest/state] 开始实时落盘 sources-state.json...`)
+          await withHeartbeat({
+            emit: (message) => emit(`${notePrefix} ${message}`),
+            heartbeatMessage: '[ingest/state] 正在实时落盘 sources-state.json...',
+            task: () => state.save(),
+          })
+          emit(
+            `${notePrefix} [ingest/state] 实时落盘完成，耗时=${formatDuration(Date.now() - realtimeStateSaveStartedAt)}`,
+          )
           emit(
             `${notePrefix} 完成: ${result.summary} | pagesAffected=${result.pagesAffected.length} 耗时=${formatDuration(Date.now() - noteStartedAt)}`,
           )
@@ -136,13 +146,13 @@ export function createIngestRoutes(
       }
 
       const stateSaveStartedAt = Date.now()
-      emit('[ingest/task] 开始落盘 sources-state.json...')
+      emit('[ingest/task] 开始最终兜底落盘 sources-state.json...')
       await withHeartbeat({
         emit,
-        heartbeatMessage: '[ingest/task] 正在落盘 sources-state.json...',
+        heartbeatMessage: '[ingest/task] 正在最终兜底落盘 sources-state.json...',
         task: () => state.save(),
       })
-      emit(`[ingest/task] sources-state.json 落盘完成，耗时=${formatDuration(Date.now() - stateSaveStartedAt)}`)
+      emit(`[ingest/task] sources-state.json 最终兜底落盘完成，耗时=${formatDuration(Date.now() - stateSaveStartedAt)}`)
       emit(`[ingest/task] 摄入完成，共处理 ${toIngest.length} 篇笔记，总耗时=${formatDuration(Date.now() - ingestStartedAt)}`)
     })
 
