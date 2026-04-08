@@ -177,6 +177,27 @@ export default function LLMSettingsModal({
             </p>
           </Field>
 
+          {form.provider === 'openai' ? (
+            <Field label="思考模式">
+              <label className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-800">启用 Thinking</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    对 DashScope 兼容接口下的 Qwen 混合思考模型生效。关闭后会透传
+                    <code className="mx-1 rounded bg-slate-100 px-1.5 py-0.5">enable_thinking=false</code>
+                    。
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.enableThinking}
+                  onChange={(event) => setForm((current) => ({ ...current, enableThinking: event.target.checked }))}
+                  className="h-5 w-5 rounded border-slate-300 text-slate-900 focus:ring-slate-400"
+                />
+              </label>
+            </Field>
+          ) : null}
+
           <Field
             label="API Key"
             actions={

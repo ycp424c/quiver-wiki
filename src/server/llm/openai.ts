@@ -1,25 +1,56 @@
 import OpenAI from 'openai'
+import type {
+  ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionCreateParamsStreaming,
+  ChatCompletionMessageParam,
+} from 'openai/resources/chat/completions'
 import type { LLMOptions, LLMProvider, LLMStreamChunk, Message } from './types'
+
+type DashScopeExtraBody = {
+  extra_body?: {
+    enable_thinking: boolean
+  }
+}
 
 export class OpenAIProvider implements LLMProvider {
   private readonly client: OpenAI
+  private readonly isDashScopeCompatible: boolean
 
   constructor(
     private readonly model: string,
     apiKey: string,
     baseUrl?: string,
+    private readonly config?: {
+      enableThinking?: boolean
+    },
   ) {
     this.client = new OpenAI({ apiKey, baseURL: baseUrl })
+    this.isDashScopeCompatible = isDashScopeCompatibleBaseUrl(baseUrl)
+  }
+
+  private buildRequestBody(
+    messages: Message[],
+    options?: LLMOptions,
+  ): ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody {
+    const request: ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody = {
+      model: this.model,
+      messages: messages as ChatCompletionMessageParam[],
+      temperature: options?.temperature ?? 0.3,
+      max_tokens: options?.maxTokens ?? 4096,
+    }
+
+    if (this.isDashScopeCompatible) {
+      request.extra_body = {
+        enable_thinking: this.config?.enableThinking ?? false,
+      }
+    }
+
+    return request
   }
 
   async chat(messages: Message[], options?: LLMOptions): Promise<string> {
     const response = await this.client.chat.completions.create(
-      {
-        model: this.model,
-        messages,
-        temperature: options?.temperature ?? 0.3,
-        max_tokens: options?.maxTokens ?? 4096,
-      },
+      this.buildRequestBody(messages, options),
       {
         signal: options?.signal,
       },
@@ -29,14 +60,13 @@ export class OpenAIProvider implements LLMProvider {
   }
 
   async *streamChat(messages: Message[], options?: LLMOptions): AsyncIterable<string | LLMStreamChunk> {
+    const request = this.buildRequestBody(messages, options)
+    const streamRequest: ChatCompletionCreateParamsStreaming & DashScopeExtraBody = {
+      ...request,
+      stream: true,
+    }
     const stream = await this.client.chat.completions.create(
-      {
-        model: this.model,
-        messages,
-        temperature: options?.temperature ?? 0.3,
-        max_tokens: options?.maxTokens ?? 4096,
-        stream: true,
-      },
+      streamRequest,
       {
         signal: options?.signal,
       },
@@ -53,5 +83,18 @@ export class OpenAIProvider implements LLMProvider {
         }
       }
     }
+  }
+}
+
+function isDashScopeCompatibleBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) {
+    return false
+  }
+
+  try {
+    const parsed = new URL(baseUrl)
+    return parsed.hostname === 'dashscope.aliyuncs.com'
+  } catch {
+    return baseUrl.includes('dashscope.aliyuncs.com')
   }
 }

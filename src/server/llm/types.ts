@@ -25,4 +25,5 @@ export interface LLMConfig {
   apiKey?: string
   baseUrl?: string
   contextWindowTokens?: number
+  enableThinking?: boolean
 }

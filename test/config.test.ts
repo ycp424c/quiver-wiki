@@ -26,6 +26,7 @@ describe('saveLLMConfig', () => {
             apiKey: 'old-key',
             baseUrl: 'https://api.openai.com/v1',
             contextWindowTokens: 32768,
+            enableThinking: true,
           },
           quiverPath: '../Quiver.qvlibrary',
           wikiPath: './wiki',
@@ -44,10 +45,18 @@ describe('saveLLMConfig', () => {
       apiKey: '',
       baseUrl: 'http://localhost:11434',
       contextWindowTokens: 65536,
+      enableThinking: false,
     })
 
     const raw = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8')) as {
-      llm: { provider: string; model: string; apiKey?: string; baseUrl?: string; contextWindowTokens?: number }
+      llm: {
+        provider: string
+        model: string
+        apiKey?: string
+        baseUrl?: string
+        contextWindowTokens?: number
+        enableThinking?: boolean
+      }
       quiverPath: string
       wikiPath: string
       externalPath: string
@@ -60,6 +69,7 @@ describe('saveLLMConfig', () => {
       apiKey: '',
       baseUrl: 'http://localhost:11434',
       contextWindowTokens: 65536,
+      enableThinking: false,
     })
     expect(raw.quiverPath).toBe('../Quiver.qvlibrary')
     expect(raw.wikiPath).toBe('./wiki')
@@ -81,6 +91,7 @@ describe('loadLLMConfig', () => {
             apiKey: 'test-key',
             baseUrl: 'https://api.anthropic.com',
             contextWindowTokens: 200000,
+            enableThinking: true,
           },
           quiverPath: '../Quiver.qvlibrary',
           wikiPath: './wiki',
@@ -99,6 +110,7 @@ describe('loadLLMConfig', () => {
       apiKey: 'test-key',
       baseUrl: 'https://api.anthropic.com',
       contextWindowTokens: 200000,
+      enableThinking: true,
     })
   })
 })

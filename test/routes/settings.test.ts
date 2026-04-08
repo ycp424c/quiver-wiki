@@ -15,6 +15,7 @@ describe('createSettingsRoutes', () => {
           apiKey: 'secret',
           baseUrl: 'https://api.openai.com/v1',
           contextWindowTokens: 128000,
+          enableThinking: false,
         }),
         saveConfig: async () => {},
         discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
@@ -30,6 +31,7 @@ describe('createSettingsRoutes', () => {
         apiKey: 'secret',
         baseUrl: 'https://api.openai.com/v1',
         contextWindowTokens: 128000,
+        enableThinking: false,
       },
     })
   })
@@ -46,6 +48,7 @@ describe('createSettingsRoutes', () => {
           apiKey: 'secret',
           baseUrl: 'https://api.openai.com/v1',
           contextWindowTokens: 128000,
+          enableThinking: false,
         }),
         saveConfig,
         discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
@@ -61,6 +64,7 @@ describe('createSettingsRoutes', () => {
         apiKey: '',
         baseUrl: 'http://localhost:11434',
         contextWindowTokens: 65536,
+        enableThinking: true,
       }),
     })
 
@@ -71,6 +75,7 @@ describe('createSettingsRoutes', () => {
       apiKey: '',
       baseUrl: 'http://localhost:11434',
       contextWindowTokens: 65536,
+      enableThinking: true,
     })
   })
 
@@ -85,6 +90,7 @@ describe('createSettingsRoutes', () => {
           apiKey: 'secret',
           baseUrl: 'https://api.openai.com/v1',
           contextWindowTokens: 128000,
+          enableThinking: false,
         }),
         saveConfig: async () => {},
         discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
@@ -116,6 +122,7 @@ describe('createSettingsRoutes', () => {
           apiKey: 'secret',
           baseUrl: 'https://api.openai.com/v1',
           contextWindowTokens: 128000,
+          enableThinking: false,
         }),
         saveConfig: async () => {},
         discoverModels: async () => ({
@@ -135,6 +142,7 @@ describe('createSettingsRoutes', () => {
         apiKey: '',
         baseUrl: 'https://api.openai.com/v1',
         contextWindowTokens: 128000,
+        enableThinking: false,
       }),
     })
 
@@ -157,6 +165,7 @@ describe('createSettingsRoutes', () => {
           model: 'gpt-4o',
           apiKey: '',
           baseUrl: 'https://api.openai.com/v1',
+          enableThinking: false,
         }),
         saveConfig,
         discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
@@ -171,6 +180,7 @@ describe('createSettingsRoutes', () => {
         model: 'gpt-4o',
         apiKey: '',
         baseUrl: 'https://api.openai.com/v1',
+        enableThinking: true,
       }),
     })
 
@@ -181,6 +191,7 @@ describe('createSettingsRoutes', () => {
       apiKey: '',
       baseUrl: 'https://api.openai.com/v1',
       contextWindowTokens: 128000,
+      enableThinking: true,
     })
   })
 
@@ -194,6 +205,7 @@ describe('createSettingsRoutes', () => {
           model: 'gpt-4o',
           apiKey: '',
           baseUrl: 'https://api.openai.com/v1',
+          enableThinking: false,
         }),
         saveConfig: async () => {},
         discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
@@ -209,12 +221,55 @@ describe('createSettingsRoutes', () => {
         apiKey: '',
         baseUrl: 'https://api.openai.com/v1',
         contextWindowTokens: 100,
+        enableThinking: false,
       }),
     })
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({
       error: expect.stringContaining('contextWindowTokens'),
+    })
+  })
+
+  it('fills default thinking flag when missing', async () => {
+    const saveConfig = vi.fn<(config: LLMConfig) => Promise<void>>().mockResolvedValue()
+    const app = new Hono()
+    app.route(
+      '/api/settings',
+      createSettingsRoutes({
+        loadConfig: async () => ({
+          provider: 'openai',
+          model: 'gpt-4o',
+          apiKey: '',
+          baseUrl: 'https://api.openai.com/v1',
+          contextWindowTokens: 128000,
+          enableThinking: false,
+        }),
+        saveConfig,
+        discoverModels: async () => ({ models: ['gpt-4o'], source: 'remote' }),
+      }),
+    )
+
+    const response = await app.request('/api/settings/llm', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'openai',
+        model: 'gpt-4o',
+        apiKey: '',
+        baseUrl: 'https://api.openai.com/v1',
+        contextWindowTokens: 128000,
+      }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(saveConfig).toHaveBeenCalledWith({
+      provider: 'openai',
+      model: 'gpt-4o',
+      apiKey: '',
+      baseUrl: 'https://api.openai.com/v1',
+      contextWindowTokens: 128000,
+      enableThinking: false,
     })
   })
 })

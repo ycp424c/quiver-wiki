@@ -8,6 +8,7 @@ export interface LLMSettingsForm {
   apiKey: string
   baseUrl: string
   contextWindowTokens: number
+  enableThinking: boolean
 }
 
 export interface ModelDiscoveryPayload {
@@ -29,6 +30,7 @@ const EMPTY_FORM: LLMSettingsForm = {
   apiKey: '',
   baseUrl: DEFAULT_BASE_URLS.openai,
   contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
+  enableThinking: false,
 }
 
 export function useLLMSettings(open: boolean) {
@@ -56,6 +58,7 @@ export function useLLMSettings(open: boolean) {
           typeof data.llm.contextWindowTokens === 'number' && Number.isFinite(data.llm.contextWindowTokens)
             ? Math.trunc(data.llm.contextWindowTokens)
             : DEFAULT_CONTEXT_WINDOW_TOKENS,
+        enableThinking: data.llm.enableThinking === true,
       }
       setForm(nextForm)
       await refreshModels(nextForm)

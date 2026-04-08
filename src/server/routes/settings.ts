@@ -11,6 +11,7 @@ interface SettingsRouteDependencies {
 
 const VALID_PROVIDERS: LLMConfig['provider'][] = ['openai', 'claude', 'ollama']
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000
+const DEFAULT_ENABLE_THINKING = false
 const MIN_CONTEXT_WINDOW_TOKENS = 2_048
 const MAX_CONTEXT_WINDOW_TOKENS = 2_000_000
 
@@ -70,6 +71,7 @@ function normalizeLLMConfig(
       apiKey: value.apiKey ?? '',
       baseUrl: value.baseUrl?.trim() || getDefaultBaseUrl(value.provider),
       contextWindowTokens: parsedContextWindowTokens.value,
+      enableThinking: typeof value.enableThinking === 'boolean' ? value.enableThinking : DEFAULT_ENABLE_THINKING,
     },
   }
 }

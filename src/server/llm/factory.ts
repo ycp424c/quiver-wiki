@@ -6,7 +6,9 @@ import type { LLMConfig, LLMProvider } from './types'
 export function createProvider(config: LLMConfig): LLMProvider {
   switch (config.provider) {
     case 'openai':
-      return new OpenAIProvider(config.model, config.apiKey ?? '', config.baseUrl)
+      return new OpenAIProvider(config.model, config.apiKey ?? '', config.baseUrl, {
+        enableThinking: config.enableThinking,
+      })
     case 'claude':
       return new ClaudeProvider(config.model, config.apiKey ?? '')
     case 'ollama':
