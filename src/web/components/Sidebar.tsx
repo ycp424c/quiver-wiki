@@ -1,27 +1,38 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { buildWikiBrowserHref } from '../lib/wiki-navigation'
+
+interface SidebarPage {
+  path: string
+  title: string
+}
 
 export default function Sidebar() {
-  const [pages, setPages] = useState<string[]>([])
+  const [pages, setPages] = useState<SidebarPage[]>([])
   const [filter, setFilter] = useState('')
-  const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const activePage = searchParams.get('page') ?? ''
 
   useEffect(() => {
     fetch('/api/wiki/pages')
       .then(async (response) => response.json())
-      .then((data: { pages: string[] }) => setPages(data.pages ?? []))
+      .then((data: { pages: SidebarPage[] }) => setPages(data.pages ?? []))
       .catch(() => setPages([]))
   }, [])
 
   const filteredPages = useMemo(
-    () => pages.filter((page) => page.toLowerCase().includes(filter.toLowerCase())),
+    () =>
+      pages.filter((page) => {
+        const keyword = filter.toLowerCase()
+        return page.title.toLowerCase().includes(keyword) || page.path.toLowerCase().includes(keyword)
+      }),
     [filter, pages],
   )
   const sections = useMemo(() => {
-    const grouped = new Map<string, string[]>()
+    const grouped = new Map<string, SidebarPage[]>()
     for (const page of filteredPages) {
-      const [section = 'other'] = page.split('/')
+      const [section = 'other'] = page.path.split('/')
       const bucket = grouped.get(section) ?? []
       bucket.push(page)
       grouped.set(section, bucket)
@@ -47,7 +58,7 @@ export default function Sidebar() {
             title={toSectionLabel(section)}
             pages={sectionPages}
             activePage={activePage}
-            onSelect={(page) => setSearchParams({ page })}
+            onSelect={(page) => navigate(buildWikiBrowserHref(page))}
           />
         ))}
       </div>
@@ -62,7 +73,7 @@ function Section({
   onSelect,
 }: {
   title: string
-  pages: string[]
+  pages: SidebarPage[]
   activePage: string
   onSelect: (page: string) => void
 }) {
@@ -75,18 +86,17 @@ function Section({
       <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-[0.24em] text-slate-400">{title}</h2>
       <div className="space-y-1">
         {pages.map((page) => {
-          const label = page.split('/').slice(1).join('/').replace(/\.md$/, '')
-          const active = activePage === page
+          const active = activePage === page.path
           return (
             <button
-              key={page}
+              key={page.path}
               type="button"
-              onClick={() => onSelect(page)}
+              onClick={() => onSelect(page.path)}
               className={`block w-full rounded-lg px-3 py-2 text-left text-sm transition ${
                 active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {label}
+              {page.title}
             </button>
           )
         })}

@@ -61,6 +61,12 @@ export class WikiStore {
     }
   }
 
+  async listArtifacts(relativeDir = ''): Promise<string[]> {
+    const artifactRoot = path.join(this.wikiDir, relativeDir)
+    const artifacts = await this.collectFiles(artifactRoot, relativeDir)
+    return artifacts.sort()
+  }
+
   async listPages(): Promise<string[]> {
     const pages = await this.collectMarkdownFiles(this.wikiDir)
     return pages
@@ -159,6 +165,11 @@ export class WikiStore {
   }
 
   private async collectMarkdownFiles(dirPath: string, basePath = ''): Promise<string[]> {
+    const files = await this.collectFiles(dirPath, basePath)
+    return files.filter((relativePath) => relativePath.endsWith('.md'))
+  }
+
+  private async collectFiles(dirPath: string, basePath = ''): Promise<string[]> {
     let entries: Dirent[]
     try {
       entries = (await fs.readdir(dirPath, { withFileTypes: true })) as Dirent[]
@@ -171,8 +182,8 @@ export class WikiStore {
       const relativePath = basePath ? `${basePath}/${entry.name}` : entry.name
       const fullPath = path.join(dirPath, entry.name)
       if (entry.isDirectory()) {
-        files.push(...(await this.collectMarkdownFiles(fullPath, relativePath)))
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        files.push(...(await this.collectFiles(fullPath, relativePath)))
+      } else if (entry.isFile()) {
         files.push(relativePath)
       }
     }
@@ -204,7 +215,7 @@ export function buildIndexSections(pages: WikiPage[]): IndexSection[] {
     }))
 }
 
-function extractPageTitle(page: WikiPage): string {
+export function extractPageTitle(page: WikiPage): string {
   const match = page.content.match(/^#\s+(.+)$/m)
   if (match) {
     return match[1].trim()

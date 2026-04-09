@@ -499,6 +499,65 @@ describe('IngestPipeline plan/apply flow', () => {
     expect((llm.callOptions[0]?.maxTokens ?? 0)).toBeGreaterThan(4096)
     expect((llm.callOptions[1]?.maxTokens ?? 0)).toBeGreaterThan(4096)
     expect((llm.callOptions[2]?.maxTokens ?? 0)).toBeGreaterThan(4096)
+    expect(llm.callOptions[0]?.responseFormat).toBe('json_object')
+    expect(llm.callOptions[1]?.responseFormat).toBe('json_object')
+    expect(llm.callOptions[2]?.responseFormat).toBe('json_object')
+  })
+
+  it('requests a larger apply maxTokens budget for oversized page rewrites', async () => {
+    const largeExistingPage = `# 游戏设计\n\n${'游戏体验记录与设计反思。'.repeat(4200)}\n`
+    await fs.writeFile(path.join(WIKI_DIR, 'topics', 'gaming.md'), largeExistingPage)
+
+    class LargePageBudgetLLM implements LLMProvider {
+      public readonly callOptions: Array<LLMOptions | undefined> = []
+
+      async chat(messages: Message[], options?: LLMOptions): Promise<string> {
+        this.callOptions.push(options)
+        const systemPrompt = messages[0]?.content ?? ''
+        if (systemPrompt.includes('ingest planning')) {
+          return JSON.stringify({
+            pagePlans: [
+              {
+                path: 'topics/gaming.md',
+                action: 'update',
+                title: '游戏设计',
+                summary: '补充大型页面内容',
+                reason: '验证 apply 输出预算会随页面体积放大',
+              },
+            ],
+            contradictionsDetected: [],
+            summary: '计划更新大型页面',
+          })
+        }
+
+        if ((options?.maxTokens ?? 0) < 45_000) {
+          return '```json\n{"pages":[{"path":"topics/gaming.md","action":"update","content":"# 游戏设计\\n\\n'
+        }
+
+        return JSON.stringify({
+          pages: [
+            {
+              path: 'topics/gaming.md',
+              action: 'update',
+              content: `${largeExistingPage}\n## 新补充\n\n新增一条大型页面更新验证。\n`,
+            },
+          ],
+          summary: '大型页面更新完成',
+        })
+      }
+    }
+
+    const llm = new LargePageBudgetLLM()
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/gaming.md'])
+    expect((llm.callOptions[1]?.maxTokens ?? 0)).toBeGreaterThanOrEqual(45_000)
   })
 
   it('retries planning when streaming first token exceeds timeout', async () => {

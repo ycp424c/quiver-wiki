@@ -3,7 +3,7 @@ import { WikiStore } from './wiki-store'
 import { collectDeterministicLintIssues } from './validate-ingest'
 
 export interface LintIssue {
-  type: 'contradiction' | 'orphan' | 'stale' | 'missing-link'
+  type: 'contradiction' | 'orphan' | 'stale' | 'missing-link' | 'link-format'
   description: string
   pages: string[]
   suggestedFix?: string
@@ -105,7 +105,7 @@ export class LintPipeline {
       ]
 
       const reviewTargets = parseJsonResponse<{ reviewTargets: Array<{ pages: string[]; reason: string }> }>(
-        await this.llm.chat(reviewTargetMessages, { signal }),
+        await this.llm.chat(reviewTargetMessages, { signal, responseFormat: 'json_object' }),
       ).reviewTargets
       emit(`LLM 深查目标筛选完成 targets=${reviewTargets.length}`)
 
@@ -123,8 +123,8 @@ export class LintPipeline {
             role: 'system',
             content: [
               this.schema,
-              '你是一个知识库质检助手。对指定页面做深度检查，发现矛盾、陈旧结论或缺失引用。',
-              '只返回 JSON 数组：[{"type":"contradiction|missing-link|stale","description":"描述","pages":["topics/x.md"],"suggestedFix":"建议","detectionMethod":"llm-review","confidence":0.9}]',
+              '你是一个知识库质检助手。对指定页面做深度检查，发现矛盾、陈旧结论、缺失引用或链接格式错误。',
+              '只返回 JSON 数组：[{"type":"contradiction|missing-link|link-format|stale","description":"描述","pages":["topics/x.md"],"suggestedFix":"建议","detectionMethod":"llm-review","confidence":0.9}]',
             ].join('\n\n'),
           },
           {
@@ -133,7 +133,11 @@ export class LintPipeline {
           },
         ]
 
-        llmIssues.push(...parseJsonArray<LintIssue>(await this.llm.chat(detailMessages, { signal })))
+        llmIssues.push(
+          ...parseJsonArray<LintIssue>(
+            await this.llm.chat(detailMessages, { signal, responseFormat: 'json_object' }),
+          ),
+        )
       }
       emit(`LLM 深查完成 issues=${llmIssues.length}`)
     } catch (error) {
@@ -182,7 +186,7 @@ export class LintPipeline {
         {
           role: 'system',
           content:
-            '你是一个知识库维护助手。根据问题描述和修复建议，返回修复后的完整 Markdown 页面内容，不要附加解释。',
+            '你是一个知识库维护助手。根据问题描述和修复建议，返回修复后的完整 Markdown 页面内容，不要附加解释。内部跳转不要使用 wiki:、/query?page=、/?page= 这类前端导航链接。',
         },
         {
           role: 'user',

@@ -9,13 +9,14 @@ export interface ValidationIssue {
     | 'invalid-log-format'
     | 'orphan'
     | 'missing-link'
+    | 'link-format'
     | 'stale'
   message: string
   paths: string[]
 }
 
 export interface DeterministicLintIssue {
-  type: 'orphan' | 'missing-link' | 'stale'
+  type: 'orphan' | 'missing-link' | 'link-format' | 'stale'
   description: string
   pages: string[]
   confidence: number
@@ -63,7 +64,11 @@ export function collectDeterministicLintIssues(
 
   const existingPaths = new Set(pages.map((page) => page.path))
   const missingLinkIssues: DeterministicLintIssue[] = []
+  const linkFormatIssues: DeterministicLintIssue[] = []
   for (const page of pages) {
+    const malformedLinks = collectMalformedLinkIssues(page.path, page.content)
+    linkFormatIssues.push(...malformedLinks)
+
     const links = Array.from(page.content.matchAll(/\[\[([^\]]+)\]\]/g)).map((match) => match[1])
     for (const link of links) {
       if (resolveWikiLink(link, existingPaths)) {
@@ -78,7 +83,7 @@ export function collectDeterministicLintIssues(
     }
   }
 
-  return [...orphanIssues, ...missingLinkIssues, ...findStaleIssues(pages, recentLogs)]
+  return [...orphanIssues, ...missingLinkIssues, ...linkFormatIssues, ...findStaleIssues(pages, recentLogs)]
 }
 
 export function validateWikiArtifacts(
@@ -326,6 +331,42 @@ function resolveWikiLink(link: string, existingPaths: Set<string>): string | nul
     `comparisons/${normalized}.md`,
   ]
   return candidates.find((candidate) => existingPaths.has(candidate)) ?? null
+}
+
+function collectMalformedLinkIssues(pagePath: string, content: string): DeterministicLintIssue[] {
+  const issues: DeterministicLintIssue[] = []
+
+  if (/\]\((?:https?:\/\/[^)\s]+\/)?(?:\??\/?query\?page=|\/\?page=)/i.test(content)) {
+    issues.push({
+      type: 'link-format',
+      description: `页面 ${pagePath} 包含指向 Query 或 page URL 的内部链接，应改为规范 Wiki 内链`,
+      pages: [pagePath],
+      confidence: 1,
+      suggestedFix: '将内部跳转统一改为规范 Wiki 内链，不要把 /query?page= 或 /?page= 这种前端 URL 写入正文',
+    })
+  }
+
+  if (/\]\(wiki:[^)]+\)/i.test(content)) {
+    issues.push({
+      type: 'link-format',
+      description: `页面 ${pagePath} 落盘了前端专用 wiki: 协议链接，应改为规范 Wiki 内链`,
+      pages: [pagePath],
+      confidence: 1,
+      suggestedFix: '移除正文中的 wiki: 协议链接，改为规范 Wiki 内链',
+    })
+  }
+
+  if (/\[\[\s+[^\]]+\]\]|\[\[[^\]]+\s+\]\]/.test(content)) {
+    issues.push({
+      type: 'link-format',
+      description: `页面 ${pagePath} 存在带多余空格的 Wiki 双链，应规范为 [[标题]]`,
+      pages: [pagePath],
+      confidence: 0.96,
+      suggestedFix: '去掉 Wiki 双链内部首尾多余空格，统一为 [[标题]]',
+    })
+  }
+
+  return issues
 }
 
 function extractUpdatedPages(recentLogs: StructuredLogEntry[]): Set<string> {

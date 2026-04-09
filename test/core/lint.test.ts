@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { LLMProvider, Message } from '../../src/server/llm/types'
+import type { LLMOptions, LLMProvider, Message } from '../../src/server/llm/types'
 import { LintPipeline } from '../../src/server/core/lint'
 import { WikiStore } from '../../src/server/core/wiki-store'
 import { dirnameFromMetaUrl } from '../helpers/path'
@@ -10,9 +10,12 @@ const __dirname = dirnameFromMetaUrl(import.meta.url)
 const WIKI_DIR = path.join(__dirname, '../fixtures/lint-wiki')
 
 class QueueLLM implements LLMProvider {
+  public readonly callOptions: Array<LLMOptions | undefined> = []
+
   constructor(private readonly responses: string[]) {}
 
-  async chat(_messages: Message[]): Promise<string> {
+  async chat(_messages: Message[], options?: LLMOptions): Promise<string> {
+    this.callOptions.push(options)
     const response = this.responses.shift()
     if (!response) {
       throw new Error('No mock response left')
@@ -91,6 +94,8 @@ describe('LintPipeline', () => {
       await fs.readFile(path.join(WIKI_DIR, 'reports/lint/latest.json'), 'utf8'),
     ) as typeof report
     expect(latestReport.savedReportPath).toBe(report.savedReportPath)
+    expect(llm.callOptions[0]?.responseFormat).toBe('json_object')
+    expect(llm.callOptions[1]?.responseFormat).toBe('json_object')
   })
 
   it('detects obviously superseded year-specific pages with rule-based lint', async () => {

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { LLMProvider } from '../../src/server/llm/types'
+import type { LLMOptions, LLMProvider } from '../../src/server/llm/types'
 import { QueryPipeline } from '../../src/server/core/query'
 import { WikiSearch } from '../../src/server/core/search'
 import { WikiStore } from '../../src/server/core/wiki-store'
@@ -15,6 +15,17 @@ function makeMockLLM(response: string): LLMProvider {
     async chat() {
       return response
     },
+  }
+}
+
+class RecordingLLM implements LLMProvider {
+  public readonly callOptions: Array<LLMOptions | undefined> = []
+
+  constructor(private readonly response: string) {}
+
+  async chat(_messages: never[], options?: LLMOptions): Promise<string> {
+    this.callOptions.push(options)
+    return this.response
   }
 }
 
@@ -61,5 +72,24 @@ describe('QueryPipeline', () => {
     expect(result.pagesCreated).toEqual(['analyses/fitness-summary.md'])
     expect(await store.readPage('analyses/fitness-summary.md')).toContain('健身总结')
     await expect(store.readIndex()).resolves.toContain('[健身总结](analyses/fitness-summary.md)')
+  })
+
+  it('requests json_object mode for structured query responses', async () => {
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const llm = new RecordingLLM(
+      JSON.stringify({
+        answer: '你的 2024 健身重点是跑步与力量训练 [topics/fitness.md]。',
+        citations: [],
+        writebacks: [],
+      }),
+    )
+
+    const pipeline = new QueryPipeline(store, search, llm, 'schema')
+    await pipeline.query('总结我 2024 年的健身重点')
+
+    expect(llm.callOptions).toHaveLength(1)
+    expect(llm.callOptions[0]?.responseFormat).toBe('json_object')
   })
 })

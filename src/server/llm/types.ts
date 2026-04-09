@@ -7,6 +7,7 @@ export interface LLMOptions {
   temperature?: number
   maxTokens?: number
   signal?: AbortSignal
+  responseFormat?: 'json_object'
 }
 
 export interface LLMStreamChunk {

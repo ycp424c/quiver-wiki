@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import MarkdownView from '../components/MarkdownView'
 import Sidebar from '../components/Sidebar'
+import { buildWikiBrowserHref, scrollElementToTop } from '../lib/wiki-navigation'
 
 interface SearchResult {
   path: string
@@ -9,10 +10,19 @@ interface SearchResult {
   excerpt: string
 }
 
+interface WikiPageResponse {
+  path: string
+  title: string
+  content: string
+}
+
 export default function WikiBrowser() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
   const pagePath = searchParams.get('page')
+  const containerRef = useRef<HTMLElement | null>(null)
   const [content, setContent] = useState<string>('')
+  const [title, setTitle] = useState('Index')
   const [searchQuery, setSearchQuery] = useState('')
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
 
@@ -20,15 +30,15 @@ export default function WikiBrowser() {
     const endpoint = pagePath ? `/api/wiki/pages/${pagePath}` : '/api/wiki/index'
     fetch(endpoint)
       .then(async (response) => response.json())
-      .then((data: { content?: string }) => setContent(data.content ?? ''))
-      .catch(() => setContent(''))
-  }, [pagePath])
-
-  const title = useMemo(() => {
-    if (!pagePath) {
-      return 'Index'
-    }
-    return pagePath.replace(/^(topics|entities)\//, '').replace(/\.md$/, '')
+      .then((data: Partial<WikiPageResponse>) => {
+        setContent(data.content ?? '')
+        setTitle(data.title ?? 'Index')
+        scrollElementToTop(containerRef.current)
+      })
+      .catch(() => {
+        setContent('')
+        setTitle('Index')
+      })
   }, [pagePath])
 
   async function handleSearch() {
@@ -45,13 +55,14 @@ export default function WikiBrowser() {
   return (
     <div className="flex h-full">
       <Sidebar />
-      <section className="min-w-0 flex-1 overflow-auto">
+      <section ref={containerRef} className="min-w-0 flex-1 overflow-auto">
         <div className="mx-auto flex max-w-6xl flex-col gap-6 px-8 py-8">
           <div className="rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
             <div className="mb-4 flex flex-wrap items-center gap-3">
               <div>
                 <p className="text-xs uppercase tracking-[0.24em] text-slate-400">Wiki Browser</p>
                 <h2 className="mt-2 text-3xl font-semibold text-slate-950">{title}</h2>
+                <p className="mt-2 text-sm text-slate-500">{pagePath ?? 'index.md'}</p>
               </div>
             </div>
             <div className="flex gap-3">
@@ -88,7 +99,7 @@ export default function WikiBrowser() {
                     className="block w-full rounded-2xl border border-slate-200 px-4 py-3 text-left transition hover:border-slate-400 hover:bg-slate-50"
                     onClick={() => {
                       setSearchResults([])
-                      setSearchParams({ page: result.path })
+                      navigate(buildWikiBrowserHref(result.path))
                     }}
                   >
                     <div className="font-medium text-slate-900">{result.path}</div>

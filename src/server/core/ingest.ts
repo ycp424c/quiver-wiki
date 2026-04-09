@@ -65,6 +65,11 @@ const MIN_PLANNING_OUTPUT_TOKENS = 5_120
 const MAX_PLANNING_OUTPUT_TOKENS = 16_000
 const MIN_APPLY_OUTPUT_TOKENS = 8_192
 const MAX_APPLY_OUTPUT_TOKENS = 32_000
+const MAX_DYNAMIC_OUTPUT_TOKENS = 65_536
+const PROMPT_CHARS_PER_TOKEN_ESTIMATE = 2
+const RESPONSE_CHARS_PER_TOKEN_ESTIMATE = 1
+const MIN_OUTPUT_HEADROOM_TOKENS = 2_048
+const OUTPUT_HEADROOM_RATIO = 0.08
 
 type LlmStageKey = 'planning' | 'apply'
 
@@ -528,6 +533,64 @@ function parseJsonResponse<T>(rawResponse: string, stage: string): T {
   }
 }
 
+function estimatePromptTokens(messages: Message[]): number {
+  const totalChars = messages.reduce((sum, message) => sum + message.content.length + 32, 0)
+  return Math.max(1, Math.ceil(totalChars / PROMPT_CHARS_PER_TOKEN_ESTIMATE))
+}
+
+function estimateApplyResponseChars(
+  batchPlan: IngestPagePlan[],
+  fullContextPages: Array<{ path: string; content: string }>,
+  noteChars: number,
+): number {
+  let estimatedChars = 256
+
+  for (const [index, page] of batchPlan.entries()) {
+    const currentChars = fullContextPages[index]?.content.length ?? 0
+    const pageChars =
+      page.action === 'update'
+        ? Math.max(currentChars + 1_024, noteChars + 2_048)
+        : Math.max(2_500, noteChars + 2_048)
+    estimatedChars += pageChars + 256
+  }
+
+  return estimatedChars
+}
+
+function computeRequestedOutputMaxTokens(options: {
+  stage: LlmStageKey
+  messages: Message[]
+  limits: IngestContextLimits
+  estimatedResponseChars?: number
+}): number {
+  const baseMaxTokens =
+    options.stage === 'planning'
+      ? options.limits.planningOutputMaxTokens
+      : options.limits.applyOutputMaxTokens
+
+  const promptTokens = estimatePromptTokens(options.messages)
+  const headroomTokens = Math.max(
+    MIN_OUTPUT_HEADROOM_TOKENS,
+    Math.trunc(options.limits.contextWindowTokens * OUTPUT_HEADROOM_RATIO),
+  )
+  const remainingContextTokens = Math.max(
+    baseMaxTokens,
+    options.limits.contextWindowTokens - promptTokens - headroomTokens,
+  )
+  const desiredTokens = options.estimatedResponseChars
+    ? Math.max(
+        baseMaxTokens,
+        Math.ceil(options.estimatedResponseChars / RESPONSE_CHARS_PER_TOKEN_ESTIMATE),
+      )
+    : baseMaxTokens
+  const maxAllowedTokens = Math.max(
+    baseMaxTokens,
+    Math.min(MAX_DYNAMIC_OUTPUT_TOKENS, remainingContextTokens),
+  )
+
+  return clampNumber(desiredTokens, baseMaxTokens, maxAllowedTokens)
+}
+
 export class IngestPipeline {
   private readonly contextLimits: IngestContextLimits
   private readonly llmTimeouts: IngestLlmTimeoutConfig
@@ -645,6 +708,7 @@ export class IngestPipeline {
     messages: Message[]
     maxTokens: number
     signal?: AbortSignal
+    responseFormat?: 'json_object'
   }): Promise<string> {
     throwIfAborted(options.signal, options.stageLabel)
 
@@ -738,6 +802,7 @@ export class IngestPipeline {
           const stream = this.llm.streamChat(options.messages, {
             signal: requestAbortController.signal,
             maxTokens: options.maxTokens,
+            responseFormat: options.responseFormat,
           })
           for await (const chunk of stream) {
             const normalized = normalizeStreamChunk(chunk)
@@ -764,6 +829,7 @@ export class IngestPipeline {
           raw = await this.llm.chat(options.messages, {
             signal: requestAbortController.signal,
             maxTokens: options.maxTokens,
+            responseFormat: options.responseFormat,
           })
         } catch (error) {
           if (requestAbortController.signal.aborted) {
@@ -787,6 +853,7 @@ export class IngestPipeline {
           raw = await this.llm.chat(options.messages, {
             signal: requestAbortController.signal,
             maxTokens: options.maxTokens,
+            responseFormat: options.responseFormat,
           })
         } catch (error) {
           if (requestAbortController.signal.aborted) {
@@ -929,6 +996,7 @@ export class IngestPipeline {
               messages: planningMessages,
               signal,
               maxTokens: limits.planningOutputMaxTokens,
+              responseFormat: 'json_object',
             }),
           signal,
         })
@@ -1014,6 +1082,7 @@ export class IngestPipeline {
               this.schema,
               '你正在执行 ingest apply。你会收到已经批准的页面更新计划和相关页面全文。',
               '注意：部分上下文可能因预算被截断或省略，标记为 [TRUNCATED] 或“因上下文预算省略”。',
+              '内部链接必须使用规范 Wiki 内链，不要把 wiki:、/query?page=、/?page= 这类前端导航链接写入页面内容。',
               '只返回 JSON：{"pages":[{"path":"topics/x.md","action":"create|update","content":"完整页面内容"}],"summary":"摘要"}',
               '只能返回本批计划里的 path，不要返回其它页面。',
               `计划（可能截断）：\n${applyPlanBlock.text}`,
@@ -1025,6 +1094,21 @@ export class IngestPipeline {
             content: `请根据以下 source 合并更新：\n标题: ${note.title}\n笔记本: ${note.notebook}\n标签: ${note.tags.join(', ')}\n内容:\n${applyNoteContent.text}`,
           },
         ]
+        const estimatedApplyResponseChars = estimateApplyResponseChars(
+          batchPlan,
+          fullContextPages,
+          applyNoteContent.originalLength,
+        )
+        const applyMaxTokens = computeRequestedOutputMaxTokens({
+          stage: 'apply',
+          messages: applyMessages,
+          limits,
+          estimatedResponseChars: estimatedApplyResponseChars,
+        })
+        emit(
+          'llm-apply',
+          `${batchTag} apply 输出预算 estimatedChars=${estimatedApplyResponseChars} requestedMaxTokens=${applyMaxTokens}`,
+        )
 
         let parsedBatchResponse: IngestApplyResponse | null = null
         for (let attempt = 1; attempt <= APPLY_JSON_RETRY_LIMIT; attempt += 1) {
@@ -1041,7 +1125,8 @@ export class IngestPipeline {
                   stageLabel: `llm-apply ${batchTag} attempt-${attempt}`,
                   messages: applyMessages,
                   signal,
-                  maxTokens: limits.applyOutputMaxTokens,
+                  maxTokens: applyMaxTokens,
+                  responseFormat: 'json_object',
                 }),
               signal,
             })

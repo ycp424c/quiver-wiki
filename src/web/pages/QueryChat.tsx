@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import MarkdownView from '../components/MarkdownView'
+import { buildWikiBrowserHref } from '../lib/wiki-navigation'
 
 interface ChatMessage {
   role: 'user' | 'assistant'
@@ -96,7 +97,7 @@ export default function QueryChat() {
                     {message.references.map((reference) => (
                       <a
                         key={reference}
-                        href={`/?page=${reference}`}
+                        href={buildWikiBrowserHref(reference)}
                         className="rounded-full bg-white px-3 py-1 text-xs text-sky-700 ring-1 ring-slate-200"
                       >
                         {reference}

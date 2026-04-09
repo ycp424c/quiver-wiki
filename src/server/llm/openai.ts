@@ -12,6 +12,12 @@ type DashScopeExtraBody = {
   }
 }
 
+type JsonObjectResponseFormat = {
+  response_format?: {
+    type: 'json_object'
+  }
+}
+
 export class OpenAIProvider implements LLMProvider {
   private readonly client: OpenAI
   private readonly isDashScopeCompatible: boolean
@@ -31,8 +37,8 @@ export class OpenAIProvider implements LLMProvider {
   private buildRequestBody(
     messages: Message[],
     options?: LLMOptions,
-  ): ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody {
-    const request: ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody = {
+  ): ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody & JsonObjectResponseFormat {
+    const request: ChatCompletionCreateParamsNonStreaming & DashScopeExtraBody & JsonObjectResponseFormat = {
       model: this.model,
       messages: messages as ChatCompletionMessageParam[],
       temperature: options?.temperature ?? 0.3,
@@ -42,6 +48,12 @@ export class OpenAIProvider implements LLMProvider {
     if (this.isDashScopeCompatible) {
       request.extra_body = {
         enable_thinking: this.config?.enableThinking ?? false,
+      }
+    }
+
+    if (options?.responseFormat === 'json_object') {
+      request.response_format = {
+        type: 'json_object',
       }
     }
 
@@ -61,7 +73,7 @@ export class OpenAIProvider implements LLMProvider {
 
   async *streamChat(messages: Message[], options?: LLMOptions): AsyncIterable<string | LLMStreamChunk> {
     const request = this.buildRequestBody(messages, options)
-    const streamRequest: ChatCompletionCreateParamsStreaming & DashScopeExtraBody = {
+    const streamRequest: ChatCompletionCreateParamsStreaming & DashScopeExtraBody & JsonObjectResponseFormat = {
       ...request,
       stream: true,
     }

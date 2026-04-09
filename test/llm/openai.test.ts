@@ -43,6 +43,28 @@ describe('OpenAIProvider', () => {
     })
   })
 
+  it('adds json_object response format when requested', async () => {
+    createMock.mockResolvedValue({
+      choices: [{ message: { content: '{"ok":true}' } }],
+    })
+
+    const provider = new OpenAIProvider(
+      'qwen3.5-flash-2026-02-23',
+      'test-key',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      { enableThinking: false },
+    )
+
+    await provider.chat([{ role: 'user', content: 'hello' }], { responseFormat: 'json_object' })
+
+    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(createMock.mock.calls[0]?.[0]).toMatchObject({
+      response_format: {
+        type: 'json_object',
+      },
+    })
+  })
+
   it('does not add DashScope-specific thinking flag for non-DashScope endpoints', async () => {
     createMock.mockResolvedValue({
       choices: [{ message: { content: 'ok' } }],

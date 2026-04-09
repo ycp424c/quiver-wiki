@@ -1,6 +1,7 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
+import { buildWikiBrowserHref } from '../lib/wiki-navigation'
 
 function resolveWikiPath(name: string): string {
   const normalized = name.trim().replace(/ /g, '-').toLowerCase()
@@ -11,7 +12,7 @@ function resolveWikiPath(name: string): string {
 }
 
 export default function MarkdownView({ content }: { content: string }) {
-  const [, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
   const processedContent = content
     .replace(/\[\[([^\]]+)\]\]/g, (_match, name: string) => `[${name}](wiki:${name})`)
     .replace(
@@ -49,7 +50,7 @@ export default function MarkdownView({ content }: { content: string }) {
                 <button
                   type="button"
                   className="text-sky-700 underline underline-offset-4"
-                  onClick={() => setSearchParams({ page })}
+                  onClick={() => navigate(buildWikiBrowserHref(page))}
                 >
                   {children}
                 </button>

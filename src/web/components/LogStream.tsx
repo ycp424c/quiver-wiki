@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 
-export default function LogStream() {
+export default function LogStream({ filters }: { filters?: string[] }) {
   const [logs, setLogs] = useState<string[]>([])
   const bottomRef = useRef<HTMLDivElement>(null)
+  const filtersRef = useRef<string[] | undefined>(filters)
+
+  useEffect(() => {
+    filtersRef.current = filters
+  }, [filters])
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -11,6 +16,10 @@ export default function LogStream() {
     socket.onmessage = (event) => {
       const payload = JSON.parse(event.data) as { type?: string; message?: string }
       if (payload.type === 'task-event' && payload.message) {
+        const activeFilters = filtersRef.current
+        if (activeFilters?.length && !activeFilters.some((filter) => payload.message!.includes(filter))) {
+          return
+        }
         setLogs((current) => [...current, payload.message!])
       }
     }
