@@ -7,6 +7,12 @@ export interface WikiPage {
   content: string
 }
 
+export interface WikiPageSummary {
+  path: string
+  title: string
+  updatedAt: number
+}
+
 export interface IndexSection {
   title: string
   entries: Array<{
@@ -84,6 +90,32 @@ export class WikiStore {
     )
 
     return results.filter((page) => page.content !== '')
+  }
+
+  async listPageSummaries(): Promise<WikiPageSummary[]> {
+    const pagePaths = await this.listPages()
+    const summaries = await Promise.all(
+      pagePaths.map(async (pagePath) => {
+        const [content, stat] = await Promise.all([
+          this.readPage(pagePath),
+          fs.stat(path.join(this.wikiDir, pagePath)),
+        ])
+
+        if (!content) {
+          return null
+        }
+
+        return {
+          path: pagePath,
+          title: extractPageTitle({ path: pagePath, content }),
+          updatedAt: stat.mtimeMs,
+        } satisfies WikiPageSummary
+      }),
+    )
+
+    return summaries
+      .filter((page): page is WikiPageSummary => page !== null)
+      .sort((left, right) => right.updatedAt - left.updatedAt || left.title.localeCompare(right.title))
   }
 
   async appendLog(type: string, message: string): Promise<void> {

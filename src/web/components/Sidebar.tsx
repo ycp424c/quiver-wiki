@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import {
+  formatWikiPageUpdatedAt,
+  groupWikiPagesBySection,
+  initializeExpandedSections,
+  toggleExpandedSection,
+  type SidebarPage,
+} from '../lib/wiki-sidebar'
 import { buildWikiBrowserHref } from '../lib/wiki-navigation'
-
-interface SidebarPage {
-  path: string
-  title: string
-}
 
 export default function Sidebar() {
   const [pages, setPages] = useState<SidebarPage[]>([])
   const [filter, setFilter] = useState('')
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set())
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const activePage = searchParams.get('page') ?? ''
@@ -30,15 +33,18 @@ export default function Sidebar() {
     [filter, pages],
   )
   const sections = useMemo(() => {
-    const grouped = new Map<string, SidebarPage[]>()
-    for (const page of filteredPages) {
-      const [section = 'other'] = page.path.split('/')
-      const bucket = grouped.get(section) ?? []
-      bucket.push(page)
-      grouped.set(section, bucket)
-    }
-    return Array.from(grouped.entries()).sort(([left], [right]) => left.localeCompare(right))
+    return groupWikiPagesBySection(filteredPages)
   }, [filteredPages])
+
+  useEffect(() => {
+    setExpandedSections((current) => {
+      if (current.size > 0) {
+        return current
+      }
+
+      return initializeExpandedSections(sections.map(([section]) => section))
+    })
+  }, [sections])
 
   return (
     <aside className="flex h-full w-72 flex-col border-r border-slate-200 bg-white/80 backdrop-blur">
@@ -57,8 +63,10 @@ export default function Sidebar() {
             key={section}
             title={toSectionLabel(section)}
             pages={sectionPages}
+            expanded={expandedSections.has(section)}
             activePage={activePage}
             onSelect={(page) => navigate(buildWikiBrowserHref(page))}
+            onToggle={() => setExpandedSections((current) => toggleExpandedSection(current, section))}
           />
         ))}
       </div>
@@ -69,13 +77,17 @@ export default function Sidebar() {
 function Section({
   title,
   pages,
+  expanded,
   activePage,
   onSelect,
+  onToggle,
 }: {
   title: string
   pages: SidebarPage[]
+  expanded: boolean
   activePage: string
   onSelect: (page: string) => void
+  onToggle: () => void
 }) {
   if (pages.length === 0) {
     return null
@@ -83,8 +95,16 @@ function Section({
 
   return (
     <section className="mb-6">
-      <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-[0.24em] text-slate-400">{title}</h2>
-      <div className="space-y-1">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="mb-2 flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-xs font-semibold uppercase tracking-[0.24em] text-slate-400 transition hover:bg-slate-100"
+      >
+        <span>{title}</span>
+        <span className="text-[10px]">{expanded ? '收起' : '展开'}</span>
+      </button>
+      {expanded ? <div className="space-y-1">
         {pages.map((page) => {
           const active = activePage === page.path
           return (
@@ -92,15 +112,18 @@ function Section({
               key={page.path}
               type="button"
               onClick={() => onSelect(page.path)}
-              className={`block w-full rounded-lg px-3 py-2 text-left text-sm transition ${
+              className={`block w-full rounded-lg px-3 py-2 text-left transition ${
                 active ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {page.title}
+              <div className="text-sm font-medium">{page.title}</div>
+              <div className={`mt-1 text-xs ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                更新于 {formatWikiPageUpdatedAt(page.updatedAt)}
+              </div>
             </button>
           )
         })}
-      </div>
+      </div> : null}
     </section>
   )
 }

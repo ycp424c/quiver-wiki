@@ -6,10 +6,7 @@ export function createWikiRoutes(store: WikiStore, search: WikiSearch): Hono {
   const app = new Hono()
 
   app.get('/pages', async (context) => {
-    const pages = (await store.readAllPages()).map((page) => ({
-      path: page.path,
-      title: extractPageTitle(page),
-    }))
+    const pages = await store.listPageSummaries()
     return context.json({ pages })
   })
 
