@@ -83,7 +83,7 @@ export async function scanQuiverLibrary(libraryPath: string): Promise<QuiverNote
   const raw = await fs.readFile(path.join(libraryPath, 'meta.json'), 'utf8')
   const meta = JSON.parse(raw) as LibraryMeta
   const notebookUuids = collectNotebookUuids(meta.children)
-  const notes: QuiverNote[] = []
+  const notesByUuid = new Map<string, QuiverNote>()
 
   for (const uuid of notebookUuids) {
     const notebookDir = path.join(libraryPath, `${uuid}.qvnotebook`)
@@ -107,12 +107,16 @@ export async function scanQuiverLibrary(libraryPath: string): Promise<QuiverNote
       }
 
       try {
-        notes.push(await parseQuiverNote(path.join(notebookDir, entry.name), notebookMeta.name))
+        const note = await parseQuiverNote(path.join(notebookDir, entry.name), notebookMeta.name)
+        const existing = notesByUuid.get(note.uuid)
+        if (!existing || note.updatedAt > existing.updatedAt) {
+          notesByUuid.set(note.uuid, note)
+        }
       } catch {
         // Skip malformed notes to keep scans resilient.
       }
     }
   }
 
-  return notes
+  return [...notesByUuid.values()]
 }

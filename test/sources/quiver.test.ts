@@ -10,13 +10,18 @@ const FIXTURE_DIR = path.join(__dirname, '../fixtures/quiver')
 beforeAll(async () => {
   const nbDir = path.join(FIXTURE_DIR, 'NB-001.qvnotebook')
   const noteDir = path.join(nbDir, 'NOTE-001.qvnote')
+  const dupNbDir = path.join(FIXTURE_DIR, 'NB-002.qvnotebook')
+  const dupNoteDir = path.join(dupNbDir, 'NOTE-001.qvnote')
+  const secondNoteDir = path.join(dupNbDir, 'NOTE-002.qvnote')
   await fs.rm(FIXTURE_DIR, { recursive: true, force: true })
   await fs.mkdir(noteDir, { recursive: true })
+  await fs.mkdir(dupNoteDir, { recursive: true })
+  await fs.mkdir(secondNoteDir, { recursive: true })
 
   await fs.writeFile(
     path.join(FIXTURE_DIR, 'meta.json'),
     JSON.stringify({
-      children: [{ uuid: 'NB-001' }],
+      children: [{ uuid: 'NB-001' }, { uuid: 'NB-002' }],
       uuid: 'Notebooks',
     }),
   )
@@ -26,6 +31,14 @@ beforeAll(async () => {
     JSON.stringify({
       name: '测试笔记本',
       uuid: 'NB-001',
+    }),
+  )
+
+  await fs.writeFile(
+    path.join(dupNbDir, 'meta.json'),
+    JSON.stringify({
+      name: '重复笔记本',
+      uuid: 'NB-002',
     }),
   )
 
@@ -50,6 +63,44 @@ beforeAll(async () => {
       ],
     }),
   )
+
+  await fs.writeFile(
+    path.join(dupNoteDir, 'meta.json'),
+    JSON.stringify({
+      created_at: 1700000000,
+      updated_at: 1700200000,
+      tags: ['duplicate'],
+      title: '测试笔记',
+      uuid: 'NOTE-001',
+    }),
+  )
+
+  await fs.writeFile(
+    path.join(dupNoteDir, 'content.json'),
+    JSON.stringify({
+      title: '测试笔记',
+      cells: [{ type: 'markdown', data: '# 标题\n\n这是更新后的重复内容。' }],
+    }),
+  )
+
+  await fs.writeFile(
+    path.join(secondNoteDir, 'meta.json'),
+    JSON.stringify({
+      created_at: 1700000001,
+      updated_at: 1700300000,
+      tags: ['unique'],
+      title: '第二篇笔记',
+      uuid: 'NOTE-002',
+    }),
+  )
+
+  await fs.writeFile(
+    path.join(secondNoteDir, 'content.json'),
+    JSON.stringify({
+      title: '第二篇笔记',
+      cells: [{ type: 'markdown', data: '# 第二篇\n\n独立内容。' }],
+    }),
+  )
 })
 
 describe('parseQuiverNote', () => {
@@ -69,11 +120,24 @@ describe('parseQuiverNote', () => {
 })
 
 describe('scanQuiverLibrary', () => {
-  it('returns all notes from the library', async () => {
+  it('deduplicates duplicate uuids and keeps the latest version', async () => {
     const notes = await scanQuiverLibrary(FIXTURE_DIR)
 
-    expect(notes).toHaveLength(1)
-    expect(notes[0].uuid).toBe('NOTE-001')
-    expect(notes[0].notebook).toBe('测试笔记本')
+    expect(notes).toHaveLength(2)
+
+    const primary = notes.find((note) => note.uuid === 'NOTE-001')
+    const secondary = notes.find((note) => note.uuid === 'NOTE-002')
+
+    expect(primary).toMatchObject({
+      uuid: 'NOTE-001',
+      notebook: '重复笔记本',
+      updatedAt: 1700200000,
+    })
+    expect(primary?.content).toContain('这是更新后的重复内容。')
+    expect(secondary).toMatchObject({
+      uuid: 'NOTE-002',
+      notebook: '重复笔记本',
+      updatedAt: 1700300000,
+    })
   })
 })
