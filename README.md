@@ -2,6 +2,17 @@
 
 `quiver-wiki` 是一个面向 Quiver 笔记库的本地知识整理工具。它会把 Quiver 里的原始笔记和额外导入的外部资料整理成结构化 Wiki，并提供浏览、全文搜索、基于 Wiki 的问答、以及一致性质检能力。
 
+## 灵感来源
+
+这个项目受到 Andrej Karpathy 的 [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 思路启发：与其在每次查询时重新从原始文档做一次 RAG，不如让 LLM 持续维护一个可累积、可修订、可交叉引用的持久化 Wiki artifact。
+
+`quiver-wiki` 是这个模式在 Quiver 笔记工作流中的一个具体实现，重点放在：
+
+- 从 Quiver 与外部资料做增量 ingest
+- 用 schema 约束 Wiki 的结构和维护方式
+- 通过 query 与 lint 持续复用并校正已有知识
+- 提供一套本地优先、可直接运行的 Web 界面与工具链
+
 项目当前以本地工作流为主：
 
 - `Ingest`：扫描 Quiver 与外部文档变化，增量写入 `wiki/`
@@ -133,6 +144,7 @@ npm run validate:ingest
 
 - [`schema.md`](./schema.md)
 - [`docs/skills/quiver-wiki-ingest.md`](./docs/skills/quiver-wiki-ingest.md)
+- [Karpathy: LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
 
 ## 状态说明
 
