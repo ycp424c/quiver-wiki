@@ -224,6 +224,14 @@ function chunkBySize<T>(items: T[], size: number): T[][] {
   return result
 }
 
+function splitInHalf<T>(items: T[]): T[][] {
+  if (items.length <= 1) {
+    return [items]
+  }
+  const middle = Math.ceil(items.length / 2)
+  return [items.slice(0, middle), items.slice(middle)].filter((batch) => batch.length > 0)
+}
+
 async function mapWithConcurrency<T, R>(
   items: T[],
   concurrency: number,
@@ -1048,9 +1056,11 @@ export class IngestPipeline {
 
       const applyNoteContent = truncateMiddle(note.content, limits.apply.maxNoteChars)
 
-      const batchResults = await mapWithConcurrency(batches, applyBatchConcurrency, async (batchPlan, batchIndex) => {
+      const runApplyBatch = async (
+        batchPlan: IngestPagePlan[],
+        batchTag: string,
+      ): Promise<IngestApplyResponse> => {
         throwIfAborted(signal, 'llm-apply')
-        const batchTag = `[batch ${batchIndex + 1}/${batches.length}]`
         emit('llm-apply', `${batchTag} 准备上下文，目标页面 ${batchPlan.length} 个...`)
         const fullContextPages = await Promise.all(
           batchPlan.map(async (page) => {
@@ -1084,6 +1094,7 @@ export class IngestPipeline {
               '注意：部分上下文可能因预算被截断或省略，标记为 [TRUNCATED] 或“因上下文预算省略”。',
               '内部链接必须使用规范 Wiki 内链，不要把 wiki:、/query?page=、/?page= 这类前端导航链接写入页面内容。',
               '只返回 JSON：{"pages":[{"path":"topics/x.md","action":"create|update","content":"完整页面内容"}],"summary":"摘要"}',
+              '必须完整覆盖本批计划中的所有 path，每个 path 恰好返回一次。',
               '只能返回本批计划里的 path，不要返回其它页面。',
               `计划（可能截断）：\n${applyPlanBlock.text}`,
               `完整页面上下文（预算内）：\n${applyContextBlock.text}`,
@@ -1110,7 +1121,6 @@ export class IngestPipeline {
           `${batchTag} apply 输出预算 estimatedChars=${estimatedApplyResponseChars} requestedMaxTokens=${applyMaxTokens}`,
         )
 
-        let parsedBatchResponse: IngestApplyResponse | null = null
         for (let attempt = 1; attempt <= APPLY_JSON_RETRY_LIMIT; attempt += 1) {
           throwIfAborted(signal, 'llm-apply')
           let applyRaw = ''
@@ -1140,21 +1150,100 @@ export class IngestPipeline {
             }
             throw error
           }
+
           throwIfAborted(signal, 'llm-apply')
           emit(
             'llm-apply',
             `${batchTag} 收到 apply 响应 rawChars=${applyRaw.length}，开始解析 JSON（attempt ${attempt}/${APPLY_JSON_RETRY_LIMIT}）...`,
           )
+
           try {
             if (applyRaw.trim().length === 0) {
               throw createEmptyLlmResponseError(`llm-apply ${batchTag} attempt-${attempt}`)
             }
-            parsedBatchResponse = parseJsonResponse<IngestApplyResponse>(
+
+            const parsedBatchResponse = parseJsonResponse<IngestApplyResponse>(
               applyRaw,
               `llm-apply ${batchTag} attempt-${attempt}`,
             )
-            break
+
+            const allowedPaths = new Set(batchPlan.map((item) => item.path))
+            const acceptedPages = parsedBatchResponse.pages.filter((page) => {
+              return allowedPaths.has(page.path)
+            })
+            const droppedPages = parsedBatchResponse.pages.length - acceptedPages.length
+            if (droppedPages > 0) {
+              emit('llm-apply', `${batchTag} 忽略 ${droppedPages} 个非本批 path 的页面输出`)
+            }
+
+            const returnedPaths = new Set(acceptedPages.map((page) => page.path))
+            const missingPaths = batchPlan
+              .map((page) => page.path)
+              .filter((pagePath) => !returnedPaths.has(pagePath))
+
+            if (missingPaths.length > 0) {
+              if (batchPlan.length > 1) {
+                const subBatches = splitInHalf(batchPlan)
+                emit(
+                  'llm-apply',
+                  `${batchTag} apply 返回缺少 ${missingPaths.length} 个计划页面，拆分为 ${subBatches.length} 个更小批次重试...`,
+                )
+                const splitResults = await mapWithConcurrency(
+                  subBatches,
+                  1,
+                  async (subBatch, subBatchIndex) =>
+                    runApplyBatch(
+                      subBatch,
+                      `${batchTag} [split ${subBatchIndex + 1}/${subBatches.length}]`,
+                    ),
+                )
+                return {
+                  pages: splitResults.flatMap((result) => result.pages),
+                  summary:
+                    splitResults
+                      .map((result) => result.summary)
+                      .filter((summary) => Boolean(summary))
+                      .join('；') || parsedBatchResponse.summary.trim(),
+                }
+              }
+              throw new Error(
+                `[llm-apply] ${batchTag} apply 返回缺少计划页面: ${missingPaths.join(', ')}`,
+              )
+            }
+
+            emit(
+              'llm-apply',
+              `${batchTag} apply 解析完成 acceptedPages=${acceptedPages.length}/${parsedBatchResponse.pages.length}`,
+            )
+            return {
+              pages: acceptedPages,
+              summary: parsedBatchResponse.summary.trim(),
+            }
           } catch (error) {
+            if (batchPlan.length > 1 && isTruncatedJsonError(error)) {
+              const subBatches = splitInHalf(batchPlan)
+              emit(
+                'llm-apply',
+                `${batchTag} 检测到截断 JSON，拆分为 ${subBatches.length} 个更小批次继续 apply...`,
+              )
+              const splitResults = await mapWithConcurrency(
+                subBatches,
+                1,
+                async (subBatch, subBatchIndex) =>
+                  runApplyBatch(
+                    subBatch,
+                    `${batchTag} [split ${subBatchIndex + 1}/${subBatches.length}]`,
+                  ),
+              )
+              return {
+                pages: splitResults.flatMap((result) => result.pages),
+                summary:
+                  splitResults
+                    .map((result) => result.summary)
+                    .filter((summary) => Boolean(summary))
+                    .join('；'),
+              }
+            }
             if (attempt < APPLY_JSON_RETRY_LIMIT && isRetriableLlmError(error)) {
               emit(
                 'llm-apply',
@@ -1166,26 +1255,12 @@ export class IngestPipeline {
           }
         }
 
-        if (!parsedBatchResponse) {
-          throw new Error(`[llm-apply] ${batchTag} apply 执行失败，未返回可解析的 JSON`)
-        }
+        throw new Error(`[llm-apply] ${batchTag} apply 执行失败，未返回可解析的 JSON`)
+      }
 
-        const allowedPaths = new Set(batchPlan.map((item) => item.path))
-        const acceptedPages = parsedBatchResponse.pages.filter((page) => {
-          return allowedPaths.has(page.path)
-        })
-        const droppedPages = parsedBatchResponse.pages.length - acceptedPages.length
-        if (droppedPages > 0) {
-          emit('llm-apply', `${batchTag} 忽略 ${droppedPages} 个非本批 path 的页面输出`)
-        }
-        emit(
-          'llm-apply',
-          `${batchTag} apply 解析完成 acceptedPages=${acceptedPages.length}/${parsedBatchResponse.pages.length}`,
-        )
-        return {
-          pages: acceptedPages,
-          summary: parsedBatchResponse.summary.trim(),
-        }
+      const batchResults = await mapWithConcurrency(batches, applyBatchConcurrency, async (batchPlan, batchIndex) => {
+        const batchTag = `[batch ${batchIndex + 1}/${batches.length}]`
+        return runApplyBatch(batchPlan, batchTag)
       })
 
       const aggregatedPages = batchResults.flatMap((batch) => batch.pages)

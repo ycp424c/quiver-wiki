@@ -1,7 +1,16 @@
 node_modules/
 dist/
+coverage/
+.vite/
 .superpowers/
 wiki/
 external/
 sources-state.json
 config.json
+config.local.json
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+*.tsbuildinfo

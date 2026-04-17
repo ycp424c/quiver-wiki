@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "updatedAt": "2026-04-09T02:03:34.738Z",
+  "updatedAt": "2026-04-17T02:09:51.313Z",
   "stages": {
     "planning": {
       "count": 1,
-      "p95Ms": 8,
+      "p95Ms": 1,
       "samplesMs": [
-        8
+        1
       ],
-      "lastMs": 8
+      "lastMs": 1
     },
     "apply": {
       "count": 1,

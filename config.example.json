@@ -1,0 +1,14 @@
+{
+  "llm": {
+    "provider": "openai",
+    "model": "gpt-4.1-mini",
+    "apiKey": "YOUR_API_KEY",
+    "baseUrl": "https://api.openai.com/v1",
+    "contextWindowTokens": 128000,
+    "enableThinking": false
+  },
+  "quiverPath": "../Quiver.qvlibrary",
+  "wikiPath": "./wiki",
+  "externalPath": "./external",
+  "port": 3000
+}

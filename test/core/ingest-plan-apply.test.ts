@@ -504,6 +504,68 @@ describe('IngestPipeline plan/apply flow', () => {
     expect(llm.callOptions[2]?.responseFormat).toBe('json_object')
   })
 
+  it('splits apply batches after truncated JSON so all planned pages still complete', async () => {
+    await fs.writeFile(
+      path.join(WIKI_DIR, 'topics/fitness-2.md'),
+      '# 健身2\n\n## 已有结论\n\n保持拉伸。\n',
+    )
+
+    const llm = new QueueLLM([
+      JSON.stringify({
+        pagePlans: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            title: '健身',
+            summary: '补充深蹲训练',
+            reason: '测试 apply 截断后拆批',
+          },
+          {
+            path: 'topics/fitness-2.md',
+            action: 'update',
+            title: '健身2',
+            summary: '补充拉伸训练',
+            reason: '测试 apply 截断后拆批',
+          },
+        ],
+        contradictionsDetected: [],
+        summary: '计划更新两个页面',
+      }),
+      '```json\n{"pages":[{"path":"topics/fitness.md","action":"update","content":"# 健身\\n\\n',
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness.md',
+            action: 'update',
+            content: '# 健身\n\n拆批后第一页完成\n',
+          },
+        ],
+        summary: '第一页完成',
+      }),
+      JSON.stringify({
+        pages: [
+          {
+            path: 'topics/fitness-2.md',
+            action: 'update',
+            content: '# 健身2\n\n拆批后第二页完成\n',
+          },
+        ],
+        summary: '第二页完成',
+      }),
+    ])
+
+    const store = new WikiStore(WIKI_DIR)
+    const search = new WikiSearch()
+    search.rebuild(await store.readAllPages())
+    const state = SourcesState.empty()
+    const pipeline = new IngestPipeline(store, search, state, llm, 'schema')
+
+    const result = await pipeline.ingestNote(sampleNote)
+
+    expect(result.pagesUpdated).toEqual(['topics/fitness.md', 'topics/fitness-2.md'])
+    expect(llm.calls).toHaveLength(4)
+  })
+
   it('requests a larger apply maxTokens budget for oversized page rewrites', async () => {
     const largeExistingPage = `# 游戏设计\n\n${'游戏体验记录与设计反思。'.repeat(4200)}\n`
     await fs.writeFile(path.join(WIKI_DIR, 'topics', 'gaming.md'), largeExistingPage)

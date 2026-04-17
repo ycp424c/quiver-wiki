@@ -49,9 +49,13 @@ async function writeConfig(): Promise<string> {
 
 async function runValidator(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   try {
-    const result = await execFileAsync(path.join(REPO_ROOT, 'node_modules/.bin/tsx'), ['scripts/validate-ingest.ts', ...args], {
-      cwd: REPO_ROOT,
-    })
+    const result = await execFileAsync(
+      process.execPath,
+      ['--import', 'tsx', 'scripts/validate-ingest.ts', ...args],
+      {
+        cwd: REPO_ROOT,
+      },
+    )
     return { exitCode: 0, stdout: result.stdout, stderr: result.stderr }
   } catch (error) {
     const failure = error as { code?: number; stdout?: string; stderr?: string }
